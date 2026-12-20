@@ -415,7 +415,10 @@ struct App : Reactive {
                 brush->SetColor(ColorF(0x31244fu));
                 dc->FillRoundedRectangle(RoundedRect(RectF(x,y0+2*s,x+w,y1-2*s),6*s,6*s),brush.Get());
             }
+            // Center the icon in its button so the highlight lines up.
+            miniFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             text(icon,x,y0,w,y1-y0,color,5);
+            miniFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             miniButtons[i]=r;
         };
         // Beat light: a dot that flashes on each beat.

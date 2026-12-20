@@ -1,0 +1,8 @@
+﻿build/
+ghostty*.zip
+ghostty-vt-*/
+ADHD*.zip
+*.bmp
+
+smoke.txt
+settings-test.ini

@@ -1,0 +1,62 @@
+﻿# ADHD
+
+ADHD Miami Vice is a Windows x64 terminal prototype. It renders with VSync at the refresh rate of the window's display, for example 144 FPS on a 144 Hz monitor. Run ADHD.exe with ghostty-vt.dll and the fonts directory beside it. It starts Windows PowerShell in the current directory with `TERM=xterm-256color` and `COLORTERM=truecolor` for the session. Change to your project folder and type `claude` or `codex`. Use `ADHD.exe --wsl` for WSL.
+
+| Key | Action |
+| --- | --- |
+| Ctrl + comma or footer Settings | Open or close the effect settings panel |
+| F6 | Cycle reactive intensity between Soft, Vivid (default) and Max |
+| F7 | Cycle Orbit, Rain and Signal |
+| F8 | Toggle effects and continuous rendering |
+| F9 | Toggle a cursor motion demo over the live shell |
+| F10 | Mute or enable sound independently of F8 |
+| Ctrl + plus / minus / 0 | Zoom in / out / reset |
+| Mouse wheel or Shift + Page Up / Down | Scroll history |
+| Drag then Ctrl + Shift + C | Copy visible text |
+| Ctrl + V or Shift + Insert | Paste text |
+| Alt + V | Forward image paste to Claude Code on Windows or WSL. Claude handles the clipboard and shows an attachment chip. |
+| Right-click | Copy selection or paste |
+
+ADHD gives its PowerShell session a two-line prompt with the folder, Git branch when detected, time and last command status. Launch with `--plain` to keep the normal PowerShell prompt. This leaves PowerShell profile files unchanged.
+
+## Settings panel
+
+The panel has separate controls for screen shake (0–200 %, with an On/Off switch), particle amount (0–200 %), motion blur (0–200 %) and SFX volume (0–100 %). Drag a slider or use Up/Down to select a row and Left/Right to change it by 5. Enter or Preview plays a test impact. Esc closes the panel. Changes save at once. The F6, F7, F8 and F10 choices are also saved. While the panel is open, arrow keys, Enter and Esc go to the panel. Other typing still goes to the shell.
+
+Enter shakes the text area for 155 ms and a large clear shakes it for 220 ms. F6 adjusts shake strength and particle density. F8 disables visual effects. Short synthesized sounds accompany typing, deletion, Enter, paste and clears. F10 toggles audio without changing Windows volume. Playback is optional if no audio device is available.
+
+Typing sends small sparks along curved, falling or wave-shaped paths depending on the scene. Enter sends two light trails along the baseline. Paste uses a shorter pulse. Letters settle with overshoot and directional blur. Single deletions lift and rotate over 120 ms with a faint motion trail and four to eight sparks according to F6 intensity. A bulk clear lifts letters in small groups over 110 ms with a few dim sparks, leaving the new prompt unobstructed. These animations follow visible cell changes, including streamed output. The renderer uses a circular GPU cache of 224 glyphs. Large redraws show excess changes immediately. Manual history scrolling and layout changes skip text transitions.
+
+The footer buttons also work by mouse. JetBrains Mono NL Nerd Font Mono is loaded privately from the bundled Nerd Fonts v3.5.1 files. See fonts/OFL.txt and fonts/README.md.
+
+F9 moves the displayed cursor only. Keyboard input still goes to the shell. Leave the demo before typing. The footer shows the render loop rate and average frame interval while animating. A frame-latency waitable swap chain paces one frame per display refresh. Minimized windows pause rendering. F8 saves GPU power while reading.
+
+## Build and test
+
+Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CMake. CMake downloads the pinned libghostty-vt 1.1.0 Windows archive on first configure.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+.\build\Release\ADHD.exe
+```
+
+Run from a writable scratch directory. Both tests write smoke.txt and smoke.bmp there and close after five seconds.
+
+- `ADHD.exe --benchmark` opens a temporary window, cycles effects, types OX, erases X, submits OK MIAMI! to Read-Host and streams a sentence in chunks. It checks scrollback, glyph animations, shake, particle effects, muted sound playback when available and a full PowerShell clear. It captures typing.bmp, delete.bmp, enter.bmp, stream.bmp and clear.bmp. Use `--test-fx` for the same test with the window hidden.
+- `ADHD.exe --test-codex` starts the interactive Codex CLI without input and checks for a startup screen or update menu after five seconds.
+- `ADHD.exe --smoke` runs a hidden PowerShell session, resizes it, checks a marker and runs the installed claude.exe and codex.exe version commands. Inspect smoke.txt for version output. The exit code checks the marker only.
+
+## Prototype scope
+
+One session per window. ConPTY and libghostty-vt handle the terminal. DirectWrite and Direct2D on D3D11 cache the text layer and composite the moving effects. Motion blur uses cursor trails and short scroll samples. Settings save to %LOCALAPPDATA%\ADHD\settings.ini. Test modes use settings-test.ini in the current directory and start from defaults. Advanced keyboard protocols, mouse reporting to full-screen apps, complex text shaping, cross-viewport selection and device loss recovery are incomplete. F6–F9 are reserved by the terminal.
+
+
+
+
+
+
+
+
+
+

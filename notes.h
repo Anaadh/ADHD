@@ -10,8 +10,9 @@
 #include <functional>
 #include <sstream>
 
-// Scratch pad docked on the right. The text lives in
-// %LOCALAPPDATA%\ADHD\notes\notes.md and saves a moment after each change.
+// Scratch pads docked on the right. Each pad is a markdown file in
+// %LOCALAPPDATA%\ADHD\notes; current.txt names the open one, and a pad
+// saves a moment after each change. Deleted pads move to notes\trash.
 struct Notes {
     static constexpr const wchar_t* host=L"notes.adhd.example";
     Microsoft::WRL::ComPtr<ICoreWebView2Environment> env;
@@ -32,21 +33,100 @@ struct Notes {
         std::filesystem::create_directories(dir,ec);
         return dir;
     }
-    static std::filesystem::path file(){return folder()/L"notes.md";}
-    static std::string load(){
-        std::ifstream in(file(),std::ios::binary);
+    // A pad name becomes a file name: keep letters, digits, spaces, - _ .
+    static std::wstring clean(std::wstring_view raw){
+        std::wstring out;
+        for(wchar_t c:raw){
+            if(iswalnum(c)||c==L' '||c==L'-'||c==L'_'||c==L'.')out+=c;
+            if(out.size()>=48)break;
+        }
+        while(!out.empty() && (out.back()==L' '||out.back()==L'.'))out.pop_back();
+        while(!out.empty() && (out.front()==L' '||out.front()==L'.'))out.erase(0,1);
+        return out;
+    }
+    static std::vector<std::wstring> pads(){
+        std::vector<std::wstring> out;
+        std::error_code ec;
+        for(auto& e:std::filesystem::directory_iterator(folder(),ec))
+            if(e.is_regular_file() && e.path().extension()==L".md")out.push_back(e.path().stem().wstring());
+        std::ranges::sort(out,[](auto& a,auto& b){return _wcsicmp(a.c_str(),b.c_str())<0;});
+        return out;
+    }
+    // The pad with this name, ignoring case, or empty when there is none.
+    static std::wstring find(std::wstring_view name){
+        std::wstring want=clean(name);
+        for(auto& p:pads())if(_wcsicmp(p.c_str(),want.c_str())==0)return p;
+        return {};
+    }
+    static std::wstring current(){
+        std::wifstream in(folder()/L"current.txt");
+        std::wstring name;std::getline(in,name);
+        name=clean(name);
+        if(name.empty() || !std::filesystem::exists(folder()/(name+L".md"))){
+            auto all=pads();
+            name=all.empty()?L"notes":all.front();
+        }
+        return name;
+    }
+    static void select(const std::wstring& name){
+        std::wofstream(folder()/L"current.txt",std::ios::trunc)<<name;
+        writeList();
+    }
+    static std::filesystem::path file(const std::wstring& name=current()){return folder()/(name+L".md");}
+    static std::string load(const std::wstring& name=current()){
+        std::ifstream in(file(name),std::ios::binary);
         std::stringstream s;s<<in.rdbuf();
         return s.str();
     }
     // Write a temporary file, then replace, so a crash never leaves half a note.
-    static bool save(const std::string& text){
-        auto tmp=folder()/L"notes.md.tmp";
+    static bool save(const std::string& text,const std::wstring& name=current()){
+        if(clean(name).empty())return false;
+        auto tmp=folder()/(name+L".md.tmp");
         {
             std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
             out<<text;
             if(!out)return false;
         }
-        return MoveFileExW(tmp.c_str(),file().c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+        return MoveFileExW(tmp.c_str(),file(name).c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    }
+    // pads.json tells the page which pads exist and which is open.
+    static void writeList(){
+        Json list=Json::array();
+        for(auto& p:pads())list.push(Json::str(utf8(p)));
+        std::ofstream(folder()/L"pads.json",std::ios::binary|std::ios::trunc)<<
+            Json::object().set("current",Json::str(utf8(current()))).set("pads",std::move(list)).dump();
+    }
+    // Pad management. Each returns an empty string or the reason it failed.
+    static std::wstring create(std::wstring_view raw){
+        std::wstring name=clean(raw);
+        if(name.empty())return L"Give the pad a name made of letters or digits.";
+        if(!find(name).empty())return L"A pad named "+name+L" already exists.";
+        if(!save("",name))return L"The pad could not be created.";
+        select(name);return {};
+    }
+    static std::wstring rename(std::wstring_view from,std::wstring_view raw){
+        std::wstring old=find(from),name=clean(raw);
+        if(old.empty())return L"There is no pad named "+std::wstring(from)+L".";
+        if(name.empty())return L"Give the pad a name made of letters or digits.";
+        auto other=find(name);
+        if(!other.empty() && _wcsicmp(other.c_str(),old.c_str())!=0)return L"A pad named "+name+L" already exists.";
+        bool wasCurrent=old==current();
+        if(!MoveFileExW(file(old).c_str(),file(name).c_str(),MOVEFILE_REPLACE_EXISTING))return L"The pad could not be renamed.";
+        if(wasCurrent)select(name);else writeList();
+        return {};
+    }
+    static std::wstring remove(std::wstring_view raw){
+        std::wstring name=find(raw);
+        if(name.empty())return L"There is no pad named "+std::wstring(raw)+L".";
+        auto trash=folder()/L"trash";
+        std::error_code ec;
+        std::filesystem::create_directories(trash,ec);
+        SYSTEMTIME st;GetLocalTime(&st);
+        auto to=trash/std::format(L"{}-{:04}{:02}{:02}-{:02}{:02}{:02}.md",name,st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond);
+        if(!MoveFileExW(file(name).c_str(),to.c_str(),MOVEFILE_REPLACE_EXISTING))return L"The pad could not be deleted.";
+        if(pads().empty())save("",L"notes");
+        select(current());
+        return {};
     }
     static void writePage(){
         std::ofstream(folder()/L"notes.html",std::ios::binary)<<
@@ -59,7 +139,10 @@ header{display:flex;align-items:center;gap:6px;padding:7px 10px;background:#1913
 header button{background:#241b3d;color:#b0a2cc;border:0;border-radius:6px;padding:3px 9px;font:600 11px "Segoe UI";cursor:pointer}
 header button.on{background:#ff5bad;color:#19132f}
 header button:hover:not(.on){background:#31244f;color:#fff}
-.st{margin-left:auto;color:#8f82ad;font-size:11px}
+.st{color:#8f82ad;font-size:11px;min-width:42px;text-align:right}
+#pad{min-width:60px;flex:1 1 auto;background:#241b3d;color:#ece5ff;border:1px solid #37254f;border-radius:6px;padding:2px 4px;font:600 11px "Segoe UI";outline:none}
+#pad:focus{border-color:#52f6ec}
+header button.ic{padding:3px 7px}
 .st.dirty{color:#ff5bad}
 main{flex:1;position:relative;overflow:hidden}
 .mono{font:14px/1.6 "JetBrainsMonoNL Nerd Font Mono","JetBrains Mono",Consolas,monospace;tab-size:4;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere}
@@ -92,7 +175,7 @@ main{flex:1;position:relative;overflow:hidden}
 ::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:#37254f;border-radius:4px}
 .hide{display:none!important}
 </style></head><body>
-<header><span class="t">NOTES</span><button id="be">Edit</button><button id="bv">View</button><span class="st" id="st">saved</span></header>
+<header><select id="pad" title="Switch pad"></select><button class="ic" id="bn" title="New pad">+</button><button class="ic" id="br" title="Rename pad">&#9998;</button><button class="ic" id="bd" title="Delete pad">&#128465;</button><button id="be">Edit</button><button id="bv">View</button><span class="st" id="st">saved</span></header>
 <main>
 <pre id="hl" class="mono" aria-hidden="true"></pre>
 <textarea id="n" class="mono" spellcheck="false" placeholder="# Write anything&#10;- bullets with -&#10;- [ ] tasks with [ ]&#10;**bold**, *italic*, `code`&#10;&#10;Ctrl+E switches Edit and View. It saves by itself."></textarea>
@@ -193,7 +276,7 @@ function setMode(m){
 document.getElementById('be').onclick=()=>setMode('edit');
 document.getElementById('bv').onclick=()=>setMode('view');
 function saved(){st.textContent='saved';st.className='st';}
-function send(){clearTimeout(timer);timer=0;if(n.value===last)return saved();last=n.value;window.chrome.webview.postMessage(JSON.stringify({save:n.value}));saved();}
+function send(){clearTimeout(timer);timer=0;if(n.value===last)return saved();last=n.value;window.chrome.webview.postMessage(JSON.stringify({save:n.value,pad:cur}));saved();}
 function changed(){highlight();st.textContent='editing';st.className='st dirty';clearTimeout(timer);timer=setTimeout(send,400);}
 // Replace the selection like typing does, so undo still works.
 function put(text,selStart,selEnd){document.execCommand('insertText',false,text);if(selStart!==undefined){n.selectionStart=selStart;n.selectionEnd=selEnd??selStart;}}
@@ -255,12 +338,21 @@ R"html(      const [a,b]=lineRange(),line=v.slice(a,b);let next;
 document.addEventListener('keydown',e=>{
   if(e.ctrlKey&&!e.shiftKey&&e.key.toLowerCase()==='e'){e.preventDefault();setMode(mode==='edit'?'view':'edit');}
 });
+let cur='notes';
+const pad=document.getElementById('pad'),post=m=>window.chrome.webview.postMessage(JSON.stringify(m));
 async function reload(){
-  const r=await fetch('notes.md?'+Date.now(),{cache:'no-store'}).catch(()=>null);
+  const l=await fetch('pads.json?'+Date.now(),{cache:'no-store'}).then(r=>r.json()).catch(()=>null);
+  const was=cur;
+  if(l){cur=l.current;pad.innerHTML='';for(const p of l.pads){const o=document.createElement('option');o.value=o.textContent=p;pad.appendChild(o);}pad.value=cur;}
+  const r=await fetch(encodeURIComponent(cur)+'.md?'+Date.now(),{cache:'no-store'}).catch(()=>null);
   const text=r&&r.ok?await r.text():'';
-  if(text!==n.value){const at=n.selectionStart;n.value=text;n.selectionStart=n.selectionEnd=Math.min(at,text.length);}
+  if(text!==n.value){const at=was===cur?n.selectionStart:0;n.value=text;n.selectionStart=n.selectionEnd=Math.min(at,text.length);if(was!==cur)n.scrollTop=0;}
   last=text;saved();highlight();if(mode==='view')render();
 }
+pad.onchange=()=>{send();post({open:pad.value});};
+document.getElementById('bn').onclick=()=>{const v=prompt('Name of the new pad:','');if(v&&v.trim()){send();post({create:v});}};
+document.getElementById('br').onclick=()=>{const v=prompt('Rename "'+cur+'" to:',cur);if(v&&v.trim()&&v!==cur){send();post({rename:cur,to:v});}};
+document.getElementById('bd').onclick=()=>{if(confirm('Delete the pad "'+cur+'"? It moves to the notes trash folder.')){send();post({remove:cur});}};
 window.chrome.webview.addEventListener('message',e=>{if(e.data==='reload')reload();});
 window.addEventListener('beforeunload',send);
 reload().then(()=>{setMode(mode);if(mode==='edit'){n.selectionStart=n.selectionEnd=n.value.length;n.scrollTop=n.scrollHeight;}});
@@ -281,7 +373,8 @@ reload().then(()=>{setMode(mode);if(mode==='edit'){n.selectionStart=n.selectionE
         if(creating)return;
         creating=true;
         writePage();
-        if(!std::filesystem::exists(file()))save("");
+        if(!std::filesystem::exists(file()))save("",current());
+        writeList();
         using Microsoft::WRL::Callback;
         auto options=Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
         auto created=[this,parent](HRESULT r,ICoreWebView2Environment* e)->HRESULT{
@@ -327,8 +420,19 @@ reload().then(()=>{setMode(mode);if(mode==='edit'){n.selectionStart=n.selectionE
                 wchar_t* text=nullptr;
                 if(SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text){
                     Json msg;
-                    if(Json::parse(utf8(text),msg) && msg.has("save") && !save(msg["save"].text()) && onError)
-                        onError(L"The notes could not be saved.");
+                    std::wstring problem;
+                    if(Json::parse(utf8(text),msg)){
+                        if(msg.has("save")){
+                            std::wstring name=find(wide(msg["pad"].text("notes")));
+                            if(name.empty())name=clean(wide(msg["pad"].text("notes")));
+                            if(!save(msg["save"].text(),name))problem=L"The notes could not be saved.";
+                        }
+                        if(msg.has("open")){auto name=find(wide(msg["open"].text()));if(!name.empty())select(name);reload();}
+                        if(msg.has("create")){problem=create(wide(msg["create"].text()));reload();}
+                        if(msg.has("rename")){problem=rename(wide(msg["rename"].text()),wide(msg["to"].text()));reload();}
+                        if(msg.has("remove")){problem=remove(wide(msg["remove"].text()));reload();}
+                    }
+                    if(!problem.empty() && onError)onError(problem);
                     CoTaskMemFree(text);
                 }
                 return S_OK;
@@ -380,11 +484,14 @@ reload().then(()=>{setMode(mode);if(mode==='edit'){n.selectionStart=n.selectionE
         };
         // An edit typed in the last moment has not saved yet. Read the text
         // straight from the page, save it, then close.
-        if(!view || FAILED(view->ExecuteScript(L"document.getElementById('n').value",
+        if(!view || FAILED(view->ExecuteScript(L"({t:document.getElementById('n').value,p:cur})",
             Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
                 [this,close](HRESULT hr,LPCWSTR result)->HRESULT{
-                    Json text;
-                    if(SUCCEEDED(hr) && result && Json::parse(utf8(result),text) && text.type==Json::String)save(text.text());
+                    Json got;
+                    if(SUCCEEDED(hr) && result && Json::parse(utf8(result),got) && got["t"].type==Json::String){
+                        std::wstring name=find(wide(got["p"].text()));
+                        if(!name.empty())save(got["t"].text(),name);
+                    }
                     close();
                     return S_OK;
                 }).Get())))close();

@@ -59,7 +59,7 @@ The terminal text reflows beside any open pane, so nothing hides under it. The r
 
 ## Notes pad
 
-Ctrl + Shift + N opens a markdown scratch pad on the right. Text saves by itself to `%LOCALAPPDATA%\ADHD\notes\notes.md` and is there next time. Ctrl + E switches between Edit (markdown source with highlighting) and View (rendered page).
+Ctrl + Shift + N, or the Notes button in the footer, opens a markdown scratch pad on the right. Keep as many pads as you like: the list at the top switches between them, + makes a new one, the pencil renames the open one and the bin deletes it. Each pad is a file in `%LOCALAPPDATA%\ADHD\notes`; it saves by itself and is there next time. Deleted pads move to `notes\trash`, so nothing is lost by accident. Ctrl + E switches between Edit (markdown source with highlighting) and View (rendered page).
 
 - Enter continues a bullet, numbered or task list. Enter on an empty item ends the list.
 - Tab and Shift + Tab indent and outdent list lines.
@@ -105,7 +105,8 @@ Shell commands in ADHD's PowerShell:
 | `browser_read` | Page text and a list of links, buttons and fields |
 | `browser_click`, `browser_type`, `browser_press` | Act on the page like a user |
 | `browser_eval`, `browser_screenshot`, `browser_close` | Run JavaScript, take a picture, close the pane |
-| `notes_show`, `notes_read`, `notes_write` | Show the notes pad, read it, replace or append text |
+| `notes_pads` | List, create, rename, delete or switch scratch pads |
+| `notes_show`, `notes_read`, `notes_write` | Show the notes pane, read a pad, replace or append text (the open pad, or `pad`) |
 | `music` | Read the song, play, pause, skip, or turn beat sync on or off |
 | `notify` | Shows a banner in the window for 1 to 30 seconds |
 

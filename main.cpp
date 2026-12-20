@@ -723,6 +723,11 @@ struct App : Reactive {
             }
             if(tool=="notes_show"){
                 bool want=!args["close"].flag();
+                if(want && args.has("pad")){
+                    auto name=Notes::find(wide(args["pad"].text()));
+                    if(name.empty())return answer(false,"There is no pad named "+args["pad"].text()+". notes_pads lists them.");
+                    Notes::select(name);notes.reload();
+                }
                 if(want!=notes.open)notePad();
                 if(want && args.has("mode"))notes.setMode(args["mode"].text()=="view");
                 return answer(true,want?"The notes pad is open.":"The notes pad is closed.");
@@ -731,17 +736,47 @@ struct App : Reactive {
                 signIn();
                 return answer(true,"The browser pane shows the Google sign-in for YouTube. The user signs in there; the player and Shorts then use that account.");
             }
-            if(tool=="notes_read")return answer(true,Notes::load());
+            if(tool=="notes_pads"){
+                std::string action=args["action"].text("list");
+                std::wstring name=wide(args["name"].text()),problem;
+                if(action=="create")problem=Notes::create(name);
+                else if(action=="rename")problem=Notes::rename(name.empty()?Notes::current():name,wide(args["to"].text()));
+                else if(action=="delete")problem=Notes::remove(name);
+                else if(action=="switch"){
+                    auto found=Notes::find(name);
+                    if(found.empty())problem=L"There is no pad named "+name+L".";
+                    else Notes::select(found);
+                }
+                else if(action!="list")return answer(false,"action is list, create, rename, delete or switch.");
+                if(!problem.empty())return answer(false,utf8(problem));
+                notes.reload();
+                std::string out="Pads (* is open in the notes pane):";
+                auto open=Notes::current();
+                for(auto& p:Notes::pads())out+="\n"+std::string(p==open?"* ":"  ")+utf8(p);
+                return answer(true,out);
+            }
+            // notes_read and notes_write use the open pad unless pad names another.
+            std::wstring padName;
+            if(tool=="notes_read"||tool=="notes_write"){
+                padName=args.has("pad")?Notes::find(wide(args["pad"].text())):Notes::current();
+                if(padName.empty() && tool=="notes_read")return answer(false,"There is no pad named "+args["pad"].text()+". notes_pads lists them.");
+                if(padName.empty()){
+                    padName=Notes::clean(wide(args["pad"].text()));
+                    if(padName.empty())return answer(false,"Give the pad a name made of letters or digits.");
+                }
+            }
+            if(tool=="notes_read")return answer(true,Notes::load(padName));
             if(tool=="notes_write"){
                 std::string text=args["text"].text();
                 if(args["append"].flag()){
-                    std::string old=Notes::load();
+                    std::string old=Notes::load(padName);
                     if(!old.empty() && old.back()!='\n')old+="\n";
                     text=old+text;
                 }
-                if(!Notes::save(text))return answer(false,"The notes could not be saved.");
+                if(!Notes::save(text,padName))return answer(false,"The notes could not be saved.");
+                Notes::writeList();
                 notes.reload();
-                return answer(true,std::format("Saved {} bytes to {}.",text.size(),utf8(Notes::file().wstring())));
+                return answer(true,std::format("Saved {} bytes to the pad {} ({}).",text.size(),utf8(padName),utf8(Notes::file(padName).wstring())));
             }
             if(tool.starts_with("browser_")){
                 // Agent actions must not take the keyboard from the user.

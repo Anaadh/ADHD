@@ -161,9 +161,10 @@ inline const char* tools=R"json([
 {"name":"browser_back","description":"Go back one page.","inputSchema":{"type":"object","properties":{}}},
 {"name":"browser_close","description":"Close the browser pane. Sign-ins are kept for next time.","inputSchema":{"type":"object","properties":{}}},
 {"name":"youtube_signin","description":"Open the Google sign-in for YouTube in the browser pane so the user can sign in. The YouTube player and Shorts share that sign-in. Never type the user's password; let them sign in themselves.","inputSchema":{"type":"object","properties":{}}},
-{"name":"notes_show","description":"Open the notes pad beside the terminal so the user sees it, or close it with close. mode: edit or view (rendered markdown).","inputSchema":{"type":"object","properties":{"close":{"type":"boolean"},"mode":{"type":"string"}}}},
-{"name":"notes_read","description":"Read the user's notes pad (a persistent scratch file).","inputSchema":{"type":"object","properties":{}}},
-{"name":"notes_write","description":"Replace the notes pad text, or add to the end with append. An open pad shows the change at once.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"append":{"type":"boolean"}},"required":["text"]}},
+{"name":"notes_show","description":"Open the notes pane beside the terminal so the user sees it, or close it with close. pad: switch to that pad first. mode: edit or view (rendered markdown).","inputSchema":{"type":"object","properties":{"close":{"type":"boolean"},"pad":{"type":"string"},"mode":{"type":"string"}}}},
+{"name":"notes_pads","description":"Manage the user's scratch pads (persistent markdown notes). action: list (default), create (name), rename (name, to; name defaults to the open pad), delete (name; the file moves to a trash folder), switch (name: show it in the notes pane). Returns the pads; * marks the open one.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","create","rename","delete","switch"]},"name":{"type":"string"},"to":{"type":"string"}}}},
+{"name":"notes_read","description":"Read a scratch pad: the one open in the notes pane, or pad.","inputSchema":{"type":"object","properties":{"pad":{"type":"string"}}}},
+{"name":"notes_write","description":"Replace a scratch pad's text, or add to the end with append. Uses the open pad unless pad names another; a new pad name creates it. An open pad shows the change at once.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"append":{"type":"boolean"},"pad":{"type":"string"}},"required":["text"]}},
 {"name":"music","description":"Control the music app the user is playing (Spotify first, else any app in the Windows media controls) and read what is playing. action: status, toggle, play, pause, next, previous, sync_on or sync_off. Sync makes the terminal effects follow the beat.","inputSchema":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}},
 {"name":"notify","description":"Show a message banner in the ADHD window for a few seconds.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"seconds":{"type":"number","description":"1 to 30, default 5"}},"required":["text"]}}
 ])json";
@@ -199,7 +200,7 @@ inline int serve(){
             reply(id,Json::object().set("protocolVersion",Json::str(version))
                 .set("capabilities",Json::object().set("tools",Json::object()))
                 .set("serverInfo",Json::object().set("name",Json::str("adhd")).set("version",Json::str("0.1.0")))
-                .set("instructions",Json::str("Controls the tabs of the ADHD terminal this agent may be running in. Call list_tabs first; the entry with self=true is your own tab, so do not type into it or close it. The browser_* tools drive a browser pane the user watches live beside the terminal. notes_read and notes_write use the user's persistent notes pad.")));
+                .set("instructions",Json::str("Controls the tabs of the ADHD terminal this agent may be running in. Call list_tabs first; the entry with self=true is your own tab, so do not type into it or close it. The browser_* tools drive a browser pane the user watches live beside the terminal. notes_pads lists and manages the user's persistent scratch pads; notes_read and notes_write read and change them.")));
         }else if(method=="ping")reply(id,Json::object());
         else if(method=="tools/list")reply(id,Json::object().set("tools",toolList));
         else if(method=="tools/call"){

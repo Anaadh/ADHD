@@ -3,6 +3,7 @@
 #include "panel.h"
 #include "prompt.h"
 #include "control.h"
+#include "splash.h"
 #include <chrono>
 #include <memory>
 
@@ -25,6 +26,8 @@ struct App : Reactive {
     Session& shell(){return *tabs[active];}
     Controls controls;
     Panel panel;
+    Splash splash;
+    bool intro=true;
     int hz=60;
     bool streamFrame=false,typingFrame=false,topFrame=false;
     bool refresh=true, rebuild=true, resizePending=true, fx=true, demo=false, smoke=false, benchmark=false;
@@ -564,6 +567,7 @@ struct App : Reactive {
         controls.draw(*this,hwnd,title,fx,demo,panel.open,fps,hz,float(dt));
         panel.draw(*this,hwnd,fx,hz);
         drawToast(t);
+        if(intro)splash.draw(*this,t-firstFrame);
         check(dc->EndDraw());
         if(save)snapshot();
         if(smoke && !topFrame && cursor.visible && cursor.viewport_y==0 && cursor.viewport_x>3 && phase>.45f){
@@ -580,7 +584,7 @@ struct App : Reactive {
         scroll*=std::exp(-float(dt)*35);
         bool settling=scroll!=0 && std::abs(scroll)<.2f;
         if(settling)scroll=0;
-        refresh=fx||cursorMoving||demo||scroll!=0||settling||panel.drag>=0||t<toast.until;
+        refresh=fx||cursorMoving||demo||scroll!=0||settling||panel.drag>=0||t<toast.until||(intro && Splash::active(t-firstFrame));
     }
 
 
@@ -590,6 +594,7 @@ struct App : Reactive {
         bool testCodex=args==L"--test-codex";
         bool testTabs=args==L"--test-tabs";
         benchmark=args==L"--benchmark" || args==L"--test-fx";
+        intro=!smoke && !testCodex && !testTabs && !benchmark;
         wchar_t dir[MAX_PATH]{};
         GetSystemDirectoryW(dir,MAX_PATH);
         std::wstring system=dir;

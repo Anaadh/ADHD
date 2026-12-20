@@ -74,7 +74,7 @@ function parse(s){
   return id||list?{id,list,start}:null;
 }
 function play(p){
-  const q=new URLSearchParams({autoplay:'1',playsinline:'1',rel:'0'});
+  const q=new URLSearchParams({autoplay:'1',playsinline:'1',rel:'0',iv_load_policy:'3',modestbranding:'1',color:'white'});
   if(p.list)q.set('list',p.list);
   if(p.start)q.set('start',p.start);
   const f=document.createElement('iframe');
@@ -172,29 +172,77 @@ document.getElementById('f').onsubmit=e=>{
         EventRegistrationToken token;
         // Shorts loop forever on their own. On youtube.com/shorts this script
         // turns the loop off and moves to the next Short when one ends.
+        // Shorts show the video only: the YouTube page around it is hidden,
+        // and the feed moves on by itself when a Short ends.
         view->AddScriptToExecuteOnDocumentCreated(LR"js((()=>{
   if(location.hostname!=='www.youtube.com')return;
-  addEventListener('DOMContentLoaded',()=>{const st=document.createElement('style');st.textContent='html,body,ytd-app{overflow-x:hidden!important}';document.head.appendChild(st);});
-  let last=0,lastSrc='',moved=0;
-  const next=()=>{
-    if(Date.now()-moved<1500)return;
+  const css=`html,body{background:#000!important;overflow:hidden!important}
+body *{visibility:hidden!important}
+body *:has(video.adhd-on){transform:none!important;filter:none!important;contain:none!important;will-change:auto!important;clip-path:none!important}
+video.adhd-on{visibility:visible!important;position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;
+  object-fit:cover!important;z-index:2147483646!important;background:#000!important;transform:none!important;cursor:pointer!important}
+#adhd-ui,#adhd-ui *{visibility:visible!important}
+#adhd-ui{position:fixed;inset:0;z-index:2147483647;pointer-events:none;font:600 12px "Segoe UI",sans-serif;color:#fff}
+#adhd-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:#ffffff26}
+#adhd-fill{height:100%;width:0;background:#ff5bad;box-shadow:0 0 8px #ff5bad}
+#adhd-tip{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#000a;border-radius:20px;padding:8px 14px;opacity:0;transition:opacity .25s}
+#adhd-tip.on{opacity:1}`;
+  let ui,fill,tip,tipTimer=0;
+  const show=t=>{if(!tip)return;tip.textContent=t;tip.classList.add('on');clearTimeout(tipTimer);tipTimer=setTimeout(()=>tip.classList.remove('on'),900);};
+  addEventListener('DOMContentLoaded',()=>{
+    if(!location.pathname.startsWith('/shorts'))return;
+    const st=document.createElement('style');st.textContent=css;document.head.appendChild(st);
+    ui=document.createElement('div');ui.id='adhd-ui';
+    ui.innerHTML='<div id="adhd-bar"><div id="adhd-fill"></div></div><div id="adhd-tip"></div>';
+    document.body.appendChild(ui);fill=ui.querySelector('#adhd-fill');tip=ui.querySelector('#adhd-tip');
+    show('Click: pause · Wheel: next · M: mute');
+  });
+  let last=0,lastSrc='',moved=0,current=null;
+  const go=down=>{
+    if(Date.now()-moved<700)return;
     moved=Date.now();
-    const b=document.querySelector('#navigation-button-down button,button[aria-label="Next video"]');
+    const b=document.querySelector(down?'#navigation-button-down button,button[aria-label="Next video"]':'#navigation-button-up button,button[aria-label="Previous video"]');
     if(b){b.click();return;}
-    document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',code:'ArrowDown',keyCode:40,which:40,bubbles:true}));
+    const k=down?'ArrowDown':'ArrowUp';
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:k,code:k,keyCode:down?40:38,which:down?40:38,bubbles:true}));
+  };
+  // The Short in view: the one playing, else the one nearest the middle.
+  const pick=()=>{
+    const all=[...document.querySelectorAll('video')];
+    let v=all.find(v=>!v.paused&&v.readyState>1);
+    if(!v){let best=1e9;for(const x of all){const r=x.getBoundingClientRect();if(!r.height)continue;const d=Math.abs(r.top+r.height/2-innerHeight/2);if(d<best){best=d;v=x;}}}
+    return v;
   };
   setInterval(()=>{
     if(!location.pathname.startsWith('/shorts'))return;
-    const v=[...document.querySelectorAll('video')].find(v=>!v.paused&&v.duration>0);
-    if(!v)return;
+    const v=pick();
+    if(v!==current){if(current)current.classList.remove('adhd-on');current=v;if(v)v.classList.add('adhd-on');}
+    if(!v||!(v.duration>0))return;
     v.loop=false;
+    if(fill)fill.style.width=(100*v.currentTime/v.duration)+'%';
     const src=v.currentSrc||location.pathname;
     if(src!==lastSrc){lastSrc=src;last=0;}
     // Some players seek back to 0 instead of ending: treat a wrap as the end.
-    if(v.ended||v.currentTime>=v.duration-.3||(last>v.duration-1.5&&v.currentTime<1))next();
+    if(!v.paused&&(v.ended||v.currentTime>=v.duration-.3||(last>v.duration-1.5&&v.currentTime<1)))go(true);
     last=v.currentTime;
-  },250);
-  document.addEventListener('ended',e=>{if(location.pathname.startsWith('/shorts')&&e.target.tagName==='VIDEO')next();},true);
+  },200);
+  document.addEventListener('ended',e=>{if(location.pathname.startsWith('/shorts')&&e.target.tagName==='VIDEO')go(true);},true);
+  // The page under the video is hidden, so the video takes the clicks.
+  document.addEventListener('click',e=>{
+    if(!location.pathname.startsWith('/shorts')||!current||e.target!==current)return;
+    e.preventDefault();e.stopPropagation();
+    if(current.paused){current.play();show('▶');}else{current.pause();show('❚❚');}
+  },true);
+  document.addEventListener('wheel',e=>{
+    if(!location.pathname.startsWith('/shorts'))return;
+    e.preventDefault();e.stopPropagation();
+    if(Math.abs(e.deltaY)>20)go(e.deltaY>0);
+  },{capture:true,passive:false});
+  document.addEventListener('keydown',e=>{
+    if(!location.pathname.startsWith('/shorts')||!current)return;
+    if(e.key==='m'||e.key==='M'){current.muted=!current.muted;show(current.muted?'Muted':'Sound on');e.preventDefault();e.stopPropagation();}
+    if(e.key===' '){current.paused?current.play():current.pause();e.preventDefault();e.stopPropagation();}
+  },true);
 })();)js",nullptr);
         view->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
             [this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* a)->HRESULT{

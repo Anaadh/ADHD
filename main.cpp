@@ -194,7 +194,12 @@ struct App : Reactive {
         if(!player.framed())return GripNone;
         auto& b=player.corner;
         float s=pad/20.f;
-        if(py<b.top-grip()-2*s || py>b.top || px<b.left || px>b.right)return GripNone;
+        // A band around the frame resizes it, like the edge of a window.
+        float band=9*s;
+        bool inBand=px>=b.left-band && px<=b.right+band && py>=b.top-grip()-band && py<=b.bottom+band;
+        if(!inBand)return GripNone;
+        if(px>=b.left && px<=b.right && py>b.top && py<=b.bottom)return GripNone; // the video itself
+        if(py<b.top-grip() || px<b.left || px>b.right || py>b.bottom)return GripResize;
         bool left=prefs.values[Settings::PipCorner]%2==0;
         float inner=left?b.right-26*s:b.left+26*s;     // resize at the side facing the text
         float outer=left?b.left+24*s:b.right-24*s;     // close at the window edge
@@ -217,9 +222,11 @@ struct App : Reactive {
             LONG dx=px-drag.start.x,dy=py-drag.start.y;
             player.place({f.left+dx,f.top+dy,f.right+dx,f.bottom+dy},{0,0,LONG(width),LONG(height)});
         }else if(drag.kind==GripResize){
-            // Grow toward the text; the outer corner stays put.
-            bool left=prefs.values[Settings::PipCorner]%2==0;
-            float w=left?float(px-f.left):float(f.right-px);
+            // The outer corner stays put; the size follows the pointer
+            // horizontally or vertically, whichever asks for more.
+            int c=prefs.values[Settings::PipCorner];
+            float ax=c%2?float(f.right):float(f.left),ay=c<2?float(f.top-grip()):float(f.bottom);
+            float w=std::max(std::abs(px-ax),(std::abs(py-ay)-grip())*videoAspect());
             w=std::clamp(w,200*s,maxVideoWidth());
             int key=player.shorts?Settings::ShortsSize:Settings::PipSize;
             int pct=std::clamp(int(std::round(w*100/width)),5,Settings::limits[key]);
@@ -250,6 +257,14 @@ struct App : Reactive {
         drag={};
         ReleaseCapture();
         refresh=true;
+    }
+    void resizeVideo(int step){
+        if(!player.open)return;
+        int key=player.shorts?Settings::ShortsSize:Settings::PipSize;
+        float s=pad/20.f;
+        int top=int(maxVideoWidth()*100/width),low=int(200*s*100/width)+1;
+        set(key,std::clamp(prefs.values[key]+step,low,std::max(low,top)));
+        layout();
     }
     // Eases the video from where it was dropped into its corner.
     void snapStep(double t){
@@ -864,6 +879,7 @@ return el.tagName.toLowerCase();
         if(ctrl && shift && k=='B'){webBrowser();return true;}
         if(ctrl && shift && k=='N'){notePad();return true;}
         if(ctrl && shift && k=='P'){music.send(Music::Toggle);return true;}
+        if(ctrl && pressed(VK_MENU) && player.open && (k==VK_UP||k==VK_DOWN)){resizeVideo(k==VK_UP?4:-4);return true;}
         if(ctrl && shift && k==VK_OEM_6){music.send(Music::Next);return true;}
         if(ctrl && shift && k==VK_OEM_4){music.send(Music::Previous);return true;}
         if(ctrl && shift && k=='M'){beatSync();return true;}
@@ -921,9 +937,7 @@ return el.tagName.toLowerCase();
                 // Wheel over the grip strip resizes the video.
                 POINT pt{short(LOWORD(l)),short(HIWORD(l))};ScreenToClient(w,&pt);
                 if(a->gripHit(pt.x,pt.y)){
-                    int key=a->player.shorts?Settings::ShortsSize:Settings::PipSize;
-                    a->set(key,std::clamp(a->prefs.values[key]+(GET_WHEEL_DELTA_WPARAM(k)>0?3:-3),5,Settings::limits[key]));
-                    a->layout();return 0;
+                    a->resizeVideo(GET_WHEEL_DELTA_WPARAM(k)>0?3:-3);return 0;
                 }
                 a->wheel(GET_WHEEL_DELTA_WPARAM(k)>0?-3:3);return 0;
             }
@@ -934,8 +948,11 @@ return el.tagName.toLowerCase();
                     int g=a->gripHit(pt.x,pt.y);
                     if(g==GripMove||a->drag.kind==GripMove){SetCursor(LoadCursor(nullptr,IDC_SIZEALL));return TRUE;}
                     if(g==GripResize||a->drag.kind==GripResize){
+                        auto& b=a->player.corner;
+                        bool side=pt.x<b.left||pt.x>b.right,end=pt.y<b.top-a->grip()||pt.y>b.bottom;
                         bool left=a->prefs.values[Settings::PipCorner]%2==0,top=a->prefs.values[Settings::PipCorner]<2;
-                        SetCursor(LoadCursor(nullptr,left==top?IDC_SIZENWSE:IDC_SIZENESW));return TRUE;
+                        auto edge=side&&!end?IDC_SIZEWE:end&&!side?IDC_SIZENS:left==top?IDC_SIZENWSE:IDC_SIZENESW;
+                        SetCursor(LoadCursor(nullptr,edge));return TRUE;
                     }
                     auto shape=g==GripClose||a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||a->miniHit(pt.x,pt.y)||inPanel>=0?IDC_HAND:
                         inPanel==Panel::Empty||pt.y>=a->height-a->foot||pt.y<a->head?IDC_ARROW:IDC_IBEAM;
@@ -1143,6 +1160,11 @@ return el.tagName.toLowerCase();
             rect(float(b.left),top,float(b.right-b.left),grip()-1*s,0x19132f);
             POINT mouse;GetCursorPos(&mouse);ScreenToClient(hwnd,&mouse);
             int hot=drag.kind?drag.kind:gripHit(mouse.x,mouse.y);
+            if(hot==GripResize){
+                // Light the edge to show it can be dragged.
+                brush->SetColor(ColorF(0xffffff,.85f));
+                dc->DrawRoundedRectangle(RoundedRect(RectF(b.left-3*s,top-3*s,b.right+3*s,b.bottom+3*s),7*s,7*s),brush.Get(),2.2f*s);
+            }
             float mid=(b.left+b.right)*.5f,cy=top+grip()*.5f;
             for(int i=-2;i<=2;i++)dot(mid+i*7*s,cy,1.6f*s,hot==GripMove?0xffffff:0x8f82ad,1);
             bool left=prefs.values[Settings::PipCorner]%2==0;

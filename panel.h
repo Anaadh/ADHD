@@ -5,8 +5,10 @@ struct Panel {
     bool open=false;
     int focus=0,drag=-1;
     float x=0,y=0,s=1;
-    static constexpr float W=368,H=414,left=26,right=W-26;
-    enum { Close=4, Reset, Preview, ShakeToggle, Outside=-2, Empty=-1 };
+    static constexpr float W=368,H=479,left=26,right=W-26;
+    // Slider rows match Settings ids 0..4.
+    static constexpr int Sliders=5;
+    enum { Close=Sliders, Reset, Preview, ShakeToggle, Outside=-2, Empty=-1 };
     // Pill switch beside the shake label, in panel units.
     static constexpr float toggleX=150,toggleY=84,toggleW=38,toggleH=20;
     void layout(const Reactive& g){
@@ -22,7 +24,7 @@ struct Panel {
         if(py>H-62 && py<H-12)return px<145?Reset:px>W-151?Preview:Empty;
         if(px>=toggleX-6 && px<=toggleX+toggleW+6 && py>=toggleY-6 && py<=toggleY+toggleH+4)return ShakeToggle;
         if(px>=left-11 && px<=right+11)
-            for(int i=0;i<4;i++)if(std::abs(py-(118+i*65))<=17)return i;
+            for(int i=0;i<Sliders;i++)if(std::abs(py-(118+i*65))<=17)return i;
         return Empty;
     }
     int value(float px,int i)const{
@@ -35,8 +37,8 @@ struct Panel {
         int hover=hit(float(mouse.x),float(mouse.y));
         const auto& prefs=g.prefs;
         constexpr unsigned white=0xf7f3ff, dim=0xb4a6d1, mint=0x53f7e8,pink=0xff72b9;
-        const unsigned colors[]={pink,0xffb782,0xb69aff,mint};
-        const wchar_t* labels[]={L"Screen shake",L"Particle amount",L"Motion blur",L"SFX volume"};
+        const unsigned colors[]={pink,0xffb782,0xb69aff,mint,0xffe27a};
+        const wchar_t* labels[]={L"Screen shake",L"Particle amount",L"Motion blur",L"SFX volume",L"Glow"};
         float dpi=g.pad/20.f;
         g.dc->SetTransform(Matrix3x2F::Scale(s/dpi,s/dpi)*Matrix3x2F::Translation(x,y));
         auto box=[&](float l,float top,float w,float h,float radius,unsigned c,float alpha=1){
@@ -64,7 +66,7 @@ struct Panel {
             g.dot(kx*dpi,(toggleY+toggleH*.5f)*dpi,7*dpi,white,1);
             label(on?L"On":L"Off",toggleX+toggleW+8,toggleY-2,on?white:dim,5);
         }
-        for(int i=0;i<4;i++){
+        for(int i=0;i<Sliders;i++){
             float cy=118+i*65;
             int v=prefs.values[i];
             float knob=left+(right-left)*v/Settings::limits[i];
@@ -75,7 +77,7 @@ struct Panel {
             label(std::format(L"{:3}%",v),right-28,cy-36,color,5);
             box(left,cy-2.5f,right-left,5,2.5f,0x44385e);
             if(v)box(left,cy-2.5f,knob-left,5,2.5f,color);
-            if(i<3)box(W*.5f-1,cy-5,2,10,1,white,.47f);
+            if(i!=Settings::Volume)box(W*.5f-1,cy-5,2,10,1,white,.47f);
             if(selected)g.dot(knob*dpi,cy*dpi,12*dpi,color,.19f);
             g.dot(knob*dpi,cy*dpi,7*dpi,color,1);
             g.dot(knob*dpi,cy*dpi,3.6f*dpi,white,1);

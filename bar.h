@@ -39,7 +39,10 @@ struct Controls {
             bool on=i==active,lit=hover.index==i;
             g.brush->SetColor(ColorF(on?0x31244fu:lit?0x261d42u:0x1a1433u));
             g.dc->FillRoundedRectangle(RoundedRect(RectF(x,y0,x+tw,y1),7*s,7*s),g.brush.Get());
-            if(on)g.rect(x+9*s,y1-2*s,tw-18*s,2*s,accent);
+            if(on){
+                g.bloom(x+tw*.5f,y1-1*s,tw*.55f,7*s,.55f);
+                g.rect(x+9*s,y1-2*s,tw-18*s,2*s,accent);
+            }
             g.dc->PushAxisAlignedClip(RectF(x+8*s,y0,x+tw-26*s,y1),D2D1_ANTIALIAS_MODE_ALIASED);
             g.text(std::format(L"{}",i+1),x+11*s,y0,20*s,y1-y0,on?accent:0x8f82ad,5);
             g.text(names[i],x+27*s,y0,tw,y1-y0,on?0xf5f0ff:0xb0a2cc,4);

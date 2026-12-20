@@ -35,10 +35,11 @@ struct Ambient : Graphics {
         }
     }
     void bloom(float x,float y,float rx,float ry,float alpha,bool alt=false){
-        if(rx<=0||ry<=0||alpha<=0)return;
+        if(rx<=0||ry<=0||alpha<=0||!prefs.values[Settings::Glow])return;
         auto& l=light[scene][alt];
         l->SetCenter(Point2F(x,y));l->SetRadiusX(rx);l->SetRadiusY(ry);
-        l->SetOpacity(std::min(1.f,alpha));
+        // The Glow setting scales every light.
+        l->SetOpacity(std::min(1.f,alpha*prefs.factor(Settings::Glow)));
         dc->FillEllipse(Ellipse(Point2F(x,y),rx,ry),l.Get());
     }
     void dot(float px,float py,float r,unsigned color,float opacity){

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "letters.h"
 #include "sound.h"
+#include <d2d1effects.h>
 
 struct Reactive : Letters {
     Sound sound;
@@ -51,6 +52,48 @@ struct Reactive : Letters {
         float dy=std::round(strength*(clearing?7.f:8.f)*std::sin(22*u));
         peak[clearing]=std::max(peak[clearing],std::hypot(dx,dy));
         camera=Matrix3x2F::Translation(dx,dy+head);
+    }
+    // Neon text: blur the cached page and add it back, so every glyph glows
+    // in its own color. The terminal background is subtracted first.
+    ComPtr<ID2D1Effect> blurFx,tintFx;
+    void textGlow(float offset){
+        float k=.6f*prefs.factor(Settings::Glow)*(.8f+.2f*intensity);
+        if(k<=0)return;
+        if(!blurFx){
+            check(dc->CreateEffect(CLSID_D2D1GaussianBlur,&blurFx));
+            check(dc->CreateEffect(CLSID_D2D1ColorMatrix,&tintFx));
+            check(blurFx->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,D2D1_BORDER_MODE_HARD));
+            check(tintFx->SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT,TRUE));
+            tintFx->SetInputEffect(0,blurFx.Get());
+        }
+        blurFx->SetInput(0,page.Get());
+        check(blurFx->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,ch*.24f));
+        float r=(background>>16&255)/255.f,g=(background>>8&255)/255.f,b=(background&255)/255.f;
+        D2D1_MATRIX_5X4_F m{k,0,0,0, 0,k,0,0, 0,0,k,0, 0,0,0,0, -r*k,-g*k,-b*k,1};
+        check(tintFx->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX,m));
+        dc->DrawImage(tintFx.Get(),Point2F(0,offset),D2D1_INTERPOLATION_MODE_LINEAR,D2D1_COMPOSITE_MODE_PLUS);
+    }
+    // Edge light on Enter and clears, and a soft underglow on the input line.
+    void neon(double t,float offset){
+        float h=float(height-foot-head);
+        float u=float(t-impactTime)/(clearing?.5f:.38f);
+        if(impactTime>=0 && u>=0 && u<1){
+            float a=(1-u)*(1-u)*(clearing?.5f:.32f)*(.7f+.3f*intensity);
+            float r=ch*(1.6f+2.6f*u);
+            bloom(0,h*.5f,r,h*.8f,a);
+            bloom(float(width),h*.5f,r,h*.8f,a,true);
+            if(clearing){
+                bloom(width*.5f,0,width*.7f,r,a*.6f,true);
+                bloom(width*.5f,h,width*.7f,r,a*.6f);
+            }
+        }
+        if(cursor.visible && cursor.viewport_has_value && !cursor.password_input){
+            float left=float(pad),right=pad+cursor.viewport_x*cw*1.f;
+            if(right-left>cw){
+                float cy=pad+(cursor.viewport_y+.92f)*ch+offset;
+                bloom((left+right)*.5f,cy,(right-left)*.62f+ch,ch*.42f,.05f+.13f*energy,scene%2==1);
+            }
+        }
     }
     enum Kind { Tap, Submit, Erase, Arrive, Depart, Paste, Count };
     struct Burst {

@@ -117,7 +117,7 @@ struct App : Reactive {
         refresh=true;
     }
     void resetDefaults(){
-        for(int i:{Settings::Shake,Settings::Particles,Settings::Blur,Settings::Volume,Settings::ShakeOn})
+        for(int i:{Settings::Shake,Settings::Particles,Settings::Blur,Settings::Volume,Settings::Glow,Settings::ShakeOn})
             set(i,Settings::defaults[i]);
     }
     // Mouse in client pixels. Returns true when the panel used the click.
@@ -142,8 +142,8 @@ struct App : Reactive {
         int& f=panel.focus;
         switch(k){
             case VK_ESCAPE:panel.open=false;break;
-            case VK_UP:f=(f+3)%4;break;
-            case VK_DOWN:f=(f+1)%4;break;
+            case VK_UP:f=(f+Panel::Sliders-1)%Panel::Sliders;break;
+            case VK_DOWN:f=(f+1)%Panel::Sliders;break;
             case VK_LEFT:case VK_RIGHT:
                 set(f,prefs.values[f]+(k==VK_LEFT?-5:5));break;
             case VK_RETURN:preview();break;
@@ -501,6 +501,7 @@ struct App : Reactive {
         }
         dc->PushAxisAlignedClip(RectF(0,pad+scroll,width,bottom+scroll),D2D1_ANTIALIAS_MODE_ALIASED);
         layer(page.Get(),scroll,1);
+        if(fx)textGlow(scroll);
         // Short exposure along the direction of travel, limited to two pixels.
         if(std::abs(scroll)>2){
             float blur=std::clamp(scroll*.08f,-2.f,2.f);
@@ -515,6 +516,7 @@ struct App : Reactive {
         dc->PushAxisAlignedClip(RectF(0,0,width,height-foot-head),D2D1_ANTIALIAS_MODE_ALIASED);
         if(fx){
             animate(t,scroll,float(dt),phase);
+            neon(t,scroll);
             letters(t,scroll);
         }
         if(anchor>=0){

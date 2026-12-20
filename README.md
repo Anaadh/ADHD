@@ -24,7 +24,7 @@ ADHD gives its PowerShell session a two-line prompt with the folder, Git branch 
 
 ## Settings panel
 
-The panel has separate controls for screen shake (0–200 %, with an On/Off switch), particle amount (0–200 %), motion blur (0–200 %) and SFX volume (0–100 %). Drag a slider or use Up/Down to select a row and Left/Right to change it by 5. Enter or Preview plays a test impact. Esc closes the panel. Changes save at once. The F6, F7, F8 and F10 choices are also saved. While the panel is open, arrow keys, Enter and Esc go to the panel. Other typing still goes to the shell.
+The panel has separate controls for screen shake (0–200 %, with an On/Off switch), particle amount (0–200 %), motion blur (0–200 %), SFX volume (0–100 %) and glow (0–200 %). Drag a slider or use Up/Down to select a row and Left/Right to change it by 5. Enter or Preview plays a test impact. Esc closes the panel. Changes save at once. The F6, F7, F8 and F10 choices are also saved. While the panel is open, arrow keys, Enter and Esc go to the panel. Other typing still goes to the shell.
 
 Enter shakes the text area for 155 ms and a large clear shakes it for 220 ms. F6 adjusts shake strength and particle density. F8 disables visual effects. Short synthesized sounds accompany typing, deletion, Enter, paste and clears. F10 toggles audio without changing Windows volume. Playback is optional if no audio device is available.
 
@@ -33,6 +33,8 @@ Typing sends small sparks along curved, falling or wave-shaped paths depending o
 The footer buttons also work by mouse. JetBrains Mono NL Nerd Font Mono is loaded privately from the bundled Nerd Fonts v3.5.1 files. See fonts/OFL.txt and fonts/README.md.
 
 F9 moves the displayed cursor only. Keyboard input still goes to the shell. Leave the demo before typing. The footer shows the render loop rate and average frame interval while animating. A frame-latency waitable swap chain paces one frame per display refresh. Minimized windows pause rendering. F8 saves GPU power while reading.
+
+Glow scales every light in the window: a neon blur behind the terminal text in each glyph's own color, edge flashes on Enter and clears, a soft underglow on the input line, the cursor bloom, sparks and the active tab. Set it to 0 % to turn all glow off.
 
 ## Agent control (MCP)
 

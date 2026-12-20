@@ -14,7 +14,7 @@ target_compile_definitions(ADHD PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND
 target_compile_options(ADHD PRIVATE /utf-8 /W4 /wd4244 /wd4267)
 set_property(TARGET ADHD PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_include_directories(ADHD PRIVATE "${vt}/include")
-target_link_libraries(ADHD PRIVATE "${vt}/lib/ghostty-vt.lib" d3d11 dxgi d2d1 dwrite dwmapi xaudio2)
+target_link_libraries(ADHD PRIVATE "${vt}/lib/ghostty-vt.lib" d3d11 dxgi d2d1 dwrite dwmapi xaudio2 dxguid)
 add_custom_command(TARGET ADHD POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${vt}/bin/ghostty-vt.dll" "$<TARGET_FILE_DIR:ADHD>"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${vt}/LICENSE" "$<TARGET_FILE_DIR:ADHD>/Ghostty-LICENSE.txt")

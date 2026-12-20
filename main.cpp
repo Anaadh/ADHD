@@ -2,6 +2,7 @@
 #include "bar.h"
 #include "panel.h"
 #include "prompt.h"
+#include "control.h"
 #include <chrono>
 #include <memory>
 
@@ -18,6 +19,9 @@ struct App : Reactive {
     bool switching=false;
     std::wstring command;
     static constexpr int maxTabs=12;
+    int nextId=1;
+    Control control;
+    struct Toast {std::wstring text;double start=0,until=0;} toast;
     Session& shell(){return *tabs[active];}
     Controls controls;
     Panel panel;
@@ -32,7 +36,7 @@ struct App : Reactive {
     std::wstring title=L"PowerShell";
     int index(LPARAM l) {
         int col=std::clamp((short(LOWORD(l))-pad)/cw,0,grid().X-1);
-        int row=std::clamp((short(HIWORD(l))-pad)/ch,0,grid().Y-1);
+        int row=std::clamp((short(HIWORD(l))-head-pad)/ch,0,grid().Y-1);
         return row*grid().X+col;
     }
     void copy(){
@@ -156,13 +160,163 @@ struct App : Reactive {
         anchor=-1; x=-1; scroll=0; bar={}; manualScroll=false;
         switching=refresh=rebuild=true;
     }
-    void newTab(){
-        if(int(tabs.size())>=maxTabs)return;
+    // Returns the new tab's id, or 0 at the tab limit.
+    int newTab(const wchar_t* cwd=nullptr,std::wstring name={},bool focus=true){
+        if(int(tabs.size())>=maxTabs)return 0;
         auto tab=std::make_unique<Session>();
-        tab->start(grid(),command);
+        tab->id=nextId++;
+        tab->name=name.empty()?title:name;
+        // Agents in this shell use these to reach the window through ADHD.exe --mcp.
+        win(SetEnvironmentVariableW(L"ADHD_TAB",std::to_wstring(tab->id).c_str()));
+        tab->start(grid(),command,cwd);
         tabs.push_back(std::move(tab));
         unread.push_back(false);
-        select(int(tabs.size())-1);
+        if(focus)select(int(tabs.size())-1);
+        else refresh=true;
+        return tabs.back()->id;
+    }
+    // Visible text of a tab, trailing blanks removed.
+    std::string screenText(int i,int tail){
+        std::vector<std::wstring> rows;
+        if(i==active){
+            int cols=grid().X;
+            for(int r=0;r<grid().Y && (r+1)*cols<=int(lines.size());r++){
+                std::wstring row;
+                for(int c=0;c<cols;c++){auto& cell=lines[r*cols+c];row+=cell.empty()?L" ":cell;}
+                rows.push_back(std::move(row));
+            }
+        }else{
+            auto& s=*tabs[i];
+            vt(ghostty_render_state_update(s.state,s.term));
+            vt(ghostty_render_state_get(s.state,GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,&s.iter));
+            while(ghostty_render_state_row_iterator_next(s.iter)){
+                vt(ghostty_render_state_row_get(s.iter,GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,&s.cells));
+                std::wstring row;
+                while(ghostty_render_state_row_cells_next(s.cells)){
+                    uint8_t bytes[128];
+                    GhosttyBuffer b{bytes,sizeof(bytes),0};
+                    if(ghostty_render_state_row_cells_get(s.cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,&b)==GHOSTTY_SUCCESS && b.len)
+                        row+=wide({(const char*)bytes,b.len});
+                    else row+=L" ";
+                }
+                rows.push_back(std::move(row));
+            }
+        }
+        for(auto& r:rows)r.erase(r.find_last_not_of(L' ')+1);
+        while(!rows.empty() && rows.back().empty())rows.pop_back();
+        size_t from=tail>0 && size_t(tail)<rows.size()?rows.size()-tail:0;
+        std::wstring out;
+        for(size_t r=from;r<rows.size();r++){if(r>from)out+=L'\n';out+=rows[r];}
+        return utf8(out);
+    }
+    // One request from the control pipe, run on the UI thread.
+    std::string handleRequest(const std::string& raw){
+        auto answer=[](bool ok,std::string text){
+            return Json::object().set("ok",Json::boolean(ok)).set("text",Json::str(std::move(text))).dump();
+        };
+        Json req;
+        if(!Json::parse(raw,req))return answer(false,"Malformed request.");
+        std::string tool=req["tool"].text();
+        const Json& args=req["args"];
+        int caller=std::atoi(req["caller"].text("0").c_str());
+        try{
+            if(tool=="list_tabs"){
+                Json list=Json::array();
+                for(int i=0;i<int(tabs.size());i++)
+                    list.push(Json::object().set("id",Json::num(tabs[i]->id)).set("index",Json::num(i+1))
+                        .set("title",Json::str(utf8(tabs[i]->name))).set("active",Json::boolean(i==active))
+                        .set("unread",Json::boolean(unread[i])).set("self",Json::boolean(tabs[i]->id==caller)));
+                return answer(true,list.dump());
+            }
+            if(tool=="new_tab"){
+                if(int(tabs.size())>=maxTabs)return answer(false,std::format("The window already has {} tabs.",maxTabs));
+                std::wstring cwd=wide(args["cwd"].text());
+                if(!cwd.empty()){
+                    DWORD attr=GetFileAttributesW(cwd.c_str());
+                    if(attr==INVALID_FILE_ATTRIBUTES || !(attr&FILE_ATTRIBUTE_DIRECTORY))return answer(false,"cwd is not a folder.");
+                }
+                int id=newTab(cwd.empty()?nullptr:cwd.c_str(),wide(args["title"].text()),args["focus"].flag(true));
+                std::string run=args["command"].text();
+                if(!run.empty())tabs.back()->send(run+"\r");
+                return answer(true,Json::object().set("id",Json::num(id)).dump());
+            }
+            if(tool=="notify"){
+                std::wstring text=wide(args["text"].text());
+                if(text.empty())return answer(false,"text is empty.");
+                double t=now();
+                toast={text,t,t+std::clamp(args["seconds"].number(5),1.,30.)};
+                sound.play(Sound::Paste,t);
+                refresh=true;
+                return answer(true,"Shown.");
+            }
+            int i=-1,id=int(args["id"].number(-1));
+            for(int k=0;k<int(tabs.size());k++)if(tabs[k]->id==id)i=k;
+            if(tool!="close_tab" && tool!="select_tab" && tool!="rename_tab" && tool!="send_text" && tool!="read_tab")
+                return answer(false,"Unknown tool "+tool+".");
+            if(i<0)return answer(false,std::format("No tab with id {}. Call list_tabs.",id));
+            if(tool=="close_tab"){
+                if(id==caller && !args["force"].flag())return answer(false,"That is your own tab. Pass force to close it.");
+                if(!closeTab(i))PostQuitMessage(0);
+                return answer(true,std::format("Closed tab {}.",id));
+            }
+            if(tool=="select_tab"){
+                if(i!=active)select(i);
+                return answer(true,std::format("Tab {} is active.",id));
+            }
+            if(tool=="rename_tab"){
+                std::wstring name=wide(args["title"].text());
+                if(name.empty())return answer(false,"title is empty.");
+                tabs[i]->name=name;refresh=true;
+                return answer(true,"Renamed.");
+            }
+            if(tool=="send_text"){
+                std::string text,in=args["text"].text();
+                for(size_t k=0;k<in.size();k++){
+                    if(in[k]=='\r' && k+1<in.size() && in[k+1]=='\n')continue;
+                    text+=in[k]=='\n'?'\r':in[k];
+                }
+                bool enter=args["enter"].flag();
+                if(enter)text+='\r';
+                if(i==active)input(text,enter?Submit:Tap);
+                else tabs[i]->send(text);
+                return answer(true,std::format("Sent {} bytes to tab {}.",text.size(),id));
+            }
+            return answer(true,screenText(i,int(args["lines"].number(0))));
+        }catch(const std::exception& e){
+            return answer(false,e.what());
+        }
+    }
+    void drawToast(double t){
+        if(t>=toast.until)return;
+        float s=pad/20.f;
+        std::vector<std::wstring> rows;
+        size_t from=0;
+        while(rows.size()<6){
+            size_t nl=toast.text.find(L'\n',from);
+            auto row=toast.text.substr(from,nl==std::wstring::npos?std::wstring::npos:nl-from);
+            if(row.size()>90)row=row.substr(0,89)+L"…";
+            rows.push_back(row);
+            if(nl==std::wstring::npos)break;
+            from=nl+1;
+        }
+        size_t longest=0;
+        for(auto& r:rows)longest=std::max(longest,r.size());
+        float w=std::min(float(width)-2*pad,(longest*7.4f+44)*s),h=(rows.size()*20+22)*s;
+        float bx=width-w-14*s,by=head+12*s;
+        float age=float(t-toast.start),left=float(toast.until-t);
+        float alpha=std::min({1.f,age/.15f,left/.4f});
+        float rise=(1-std::min(1.f,age/.2f))*8*s;
+        by-=rise;
+        brush->SetColor(ColorF(0x050314,.35f*alpha));
+        dc->FillRoundedRectangle(RoundedRect(RectF(bx-2*s,by,bx+w+2*s,by+h+4*s),12*s,12*s),brush.Get());
+        brush->SetColor(ColorF(0x584674,alpha));
+        dc->FillRoundedRectangle(RoundedRect(RectF(bx,by,bx+w,by+h),10*s,10*s),brush.Get());
+        brush->SetColor(ColorF(0x1d1733,alpha));
+        dc->FillRoundedRectangle(RoundedRect(RectF(bx+1,by+1,bx+w-1,by+h-1),9*s,9*s),brush.Get());
+        rect(bx+12*s,by+12*s,3*s,h-24*s,accents[scene],alpha);
+        dc->PushAxisAlignedClip(RectF(bx,by,bx+w-10*s,by+h),D2D1_ANTIALIAS_MODE_ALIASED);
+        for(size_t r=0;r<rows.size();r++)text(rows[r],bx+24*s,by+(11+r*20)*s,w,20*s,0xf7f3ff,4,alpha);
+        dc->PopAxisAlignedClip();
     }
     // Returns false when the last tab closed.
     bool closeTab(int i){
@@ -245,7 +399,7 @@ struct App : Reactive {
                     POINT pt;GetCursorPos(&pt);ScreenToClient(w,&pt);
                     int inPanel=a->panel.open?a->panel.hit(float(pt.x),float(pt.y)):Panel::Outside;
                     auto shape=a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||inPanel>=0?IDC_HAND:
-                        inPanel==Panel::Empty||pt.y>=a->height-a->foot?IDC_ARROW:IDC_IBEAM;
+                        inPanel==Panel::Empty||pt.y>=a->height-a->foot||pt.y<a->head?IDC_ARROW:IDC_IBEAM;
                     SetCursor(LoadCursor(nullptr,shape));return TRUE;
                 }
                 break;
@@ -257,7 +411,7 @@ struct App : Reactive {
             }
                 if(int button=a->controls.hit(LOWORD(l),HIWORD(l))){a->key(button);return 0;}
                 if(a->panel.open && a->panelClick(short(LOWORD(l)),short(HIWORD(l))))return 0;
-                if(HIWORD(l)>=a->height-a->foot)return 0;
+                if(short(HIWORD(l))>=a->height-a->foot||short(HIWORD(l))<a->head)return 0;
                 SetCapture(w);a->anchor=a->end=a->index(l);a->refresh=true;return 0;
             case WM_MOUSEMOVE:
                 if(!a->fx||a->panel.open)a->refresh=true;
@@ -334,7 +488,7 @@ struct App : Reactive {
         float phase=float(t-started);
         unsigned accent=accents[scene];
         shake(t,fx);
-        dc->PushAxisAlignedClip(RectF(0,0,width,height-foot),D2D1_ANTIALIAS_MODE_ALIASED);
+        dc->PushAxisAlignedClip(RectF(0,float(head),width,height-foot),D2D1_ANTIALIAS_MODE_ALIASED);
         dc->SetTransform(camera);
         dc->PushAxisAlignedClip(RectF(0,pad,width,bottom),D2D1_ANTIALIAS_MODE_ALIASED);
         auto layer=[&](ID2D1Bitmap* bmp,float offset,float opacity){
@@ -357,8 +511,8 @@ struct App : Reactive {
         if(fx)maskLetters(t,scroll);
         dc->PopAxisAlignedClip();
         // The page scrolls inside the grid. Let light and motion use the
-        // surrounding padding, right up to the title bar and footer.
-        dc->PushAxisAlignedClip(RectF(0,0,width,height-foot),D2D1_ANTIALIAS_MODE_ALIASED);
+        // surrounding padding, right up to the tab strip and footer.
+        dc->PushAxisAlignedClip(RectF(0,0,width,height-foot-head),D2D1_ANTIALIAS_MODE_ALIASED);
         if(fx){
             animate(t,scroll,float(dt),phase);
             letters(t,scroll);
@@ -399,12 +553,15 @@ struct App : Reactive {
         dc->SetTransform(Matrix3x2F::Identity());
         dc->PopAxisAlignedClip();
         if(bar.total>bar.len && bar.offset+bar.len<bar.total){
-            rect(width-6,pad+(bottom-pad)*bar.offset/bar.total,3,
+            rect(width-6,head+pad+(bottom-pad)*bar.offset/bar.total,3,
                  std::max(8.f,(bottom-pad)*bar.len/bar.total),accent,.65f);
         }
-        controls.drawTabs(*this,hwnd,title,int(tabs.size()),active,unread);
+        std::vector<std::wstring> labels;
+        for(auto& tab:tabs)labels.push_back(tab->name);
+        controls.drawTabs(*this,hwnd,labels,active,unread);
         controls.draw(*this,hwnd,title,fx,demo,panel.open,fps,hz,float(dt));
         panel.draw(*this,hwnd,fx,hz);
+        drawToast(t);
         check(dc->EndDraw());
         if(save)snapshot();
         if(smoke && !topFrame && cursor.visible && cursor.viewport_y==0 && cursor.viewport_x>3 && phase>.45f){
@@ -421,7 +578,7 @@ struct App : Reactive {
         scroll*=std::exp(-float(dt)*35);
         bool settling=scroll!=0 && std::abs(scroll)<.2f;
         if(settling)scroll=0;
-        refresh=fx||cursorMoving||demo||scroll!=0||settling||panel.drag>=0;
+        refresh=fx||cursorMoving||demo||scroll!=0||settling||panel.drag>=0||t<toast.until;
     }
 
 
@@ -471,6 +628,10 @@ struct App : Reactive {
         // to its children without touching the parent or persistent settings.
         win(SetEnvironmentVariableW(L"TERM",L"xterm-256color"));
         win(SetEnvironmentVariableW(L"COLORTERM",L"truecolor"));
+        // Agents started in any tab reach this window through this pipe.
+        auto pipe=std::format(L"\\\\.\\pipe\\ADHD-{}",GetCurrentProcessId());
+        win(SetEnvironmentVariableW(L"ADHD_PIPE",pipe.c_str()));
+        control.start(pipe);
         newTab();
         switching=false;
         SetWindowLongPtr(hwnd,GWLP_USERDATA,(LONG_PTR)this);
@@ -542,6 +703,8 @@ struct App : Reactive {
                 if(i==active)rebuild=refresh=true;
                 else if(!unread[i])unread[i]=refresh=true;
             }
+            control.serve([&](const std::string& request){return handleRequest(request);});
+            if(tabs.empty())return 0;
             bool full=resizePending||switching,visible=!IsIconic(hwnd);
             if(resizePending && visible)layout();
             bool save=(smoke||benchmark) && t-started>5;
@@ -581,7 +744,7 @@ struct App : Reactive {
             }
             // Animating: sleep until the swap chain wants a frame, so the
             // render rate matches the display refresh. Tests also poll.
-            std::vector<HANDLE> waits;
+            std::vector<HANDLE> waits{control.event};
             for(auto& tab:tabs){waits.push_back(tab->process);waits.push_back(tab->ready);}
             DWORD base=DWORD(waits.size());
             bool anim=(refresh||resizePending)&&!IsIconic(hwnd);
@@ -600,6 +763,7 @@ struct App : Reactive {
 int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR args,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    if(std::wstring_view(args).starts_with(L"--mcp"))return mcp::serve();
     try {App app;return app.run(h,args);}
     catch(const std::exception& e){
         if(std::wstring_view(args)==L"--smoke")std::ofstream("smoke.txt")<<e.what();

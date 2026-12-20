@@ -18,6 +18,11 @@ inline void win(BOOL ok) { if (!ok) check(HRESULT_FROM_WIN32(GetLastError())); }
 inline void vt(GhosttyResult result) {
     if (result != GHOSTTY_SUCCESS) throw std::runtime_error(std::format("Ghostty error {}", int(result)));
 }
+inline std::wstring wide(std::string_view s) {
+    std::wstring r(MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),nullptr,0),0);
+    MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),r.data(),int(r.size()));
+    return r;
+}
 inline std::string utf8(std::wstring_view s) {
     std::string r(WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),nullptr,0,nullptr,nullptr),0);
     WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),r.data(),int(r.size()),nullptr,nullptr);
@@ -36,11 +41,13 @@ struct Session {
     GhosttyRenderState state{};
     GhosttyRenderStateRowIterator iter{};
     GhosttyRenderStateRowCells cells{};
+    int id=0;
+    std::wstring name;
 
     static void reply(GhosttyTerminal, void* user, const uint8_t* bytes, size_t n) {
         static_cast<Session*>(user)->send({reinterpret_cast<const char*>(bytes),n});
     }
-    void start(COORD size, std::wstring command) {
+    void start(COORD size, std::wstring command, const wchar_t* cwd=nullptr) {
         vt(ghostty_terminal_new(nullptr,&term,size.X,size.Y));
         vt(ghostty_render_state_new(nullptr,&state));
         vt(ghostty_render_state_row_iterator_new(nullptr,&iter));
@@ -79,7 +86,7 @@ struct Session {
                                       console,sizeof(console),nullptr,nullptr));
         PROCESS_INFORMATION pi{};
         win(CreateProcessW(nullptr,command.data(),nullptr,nullptr,FALSE,EXTENDED_STARTUPINFO_PRESENT,
-                           nullptr,nullptr,&si.StartupInfo,&pi));
+                           nullptr,cwd,&si.StartupInfo,&pi));
         DeleteProcThreadAttributeList(si.lpAttributeList);
         process=pi.hProcess;
         CloseHandle(pi.hThread);

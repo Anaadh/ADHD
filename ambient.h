@@ -57,7 +57,7 @@ struct Ambient : Graphics {
     }
     void atmosphere(float t,float energy){
         auto c=accents[scene],b=secondary[scene];
-        float w=float(width),h=float(height-foot);
+        float w=float(width),h=float(height-foot-head);
         dc->PushAxisAlignedClip(RectF(0,0,w,h),D2D1_ANTIALIAS_MODE_ALIASED);
         bloom(w*(.2f+.12f*std::sin(t*.33f)),h,w*.55f,h*.32f,.05f+.07f*energy,true);
         bloom(w*(.8f+.13f*std::cos(t*.26f)),0,w*.48f,h*.27f,.038f+.055f*energy);

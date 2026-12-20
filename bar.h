@@ -9,8 +9,7 @@ struct Controls {
     static constexpr int SettingsKey=0x10000;
     static constexpr int codes[6]={SettingsKey,VK_F6,VK_F7,VK_F8,VK_F9,VK_F10};
     RECT buttons[6]{};
-    // Tab strip along the top of the footer, in DIPs before DPI scaling.
-    static constexpr float strip=32;
+    // Tab strip across the top of the window. Its height is g.head.
     enum TabKind { TabNone, TabSelect, TabClose, TabNew };
     struct TabHit {int kind=TabNone,index=-1;};
     std::vector<RECT> tabRects,closeRects;
@@ -21,11 +20,13 @@ struct Controls {
         if(PtInRect(&plusRect,{x,y}))return {TabNew,-1};
         return {};
     }
-    void drawTabs(Reactive& g,HWND hwnd,const std::wstring& title,int count,int active,const std::vector<bool>& unread){
-        float s=g.pad/20.f,top=float(g.height-g.foot),h=strip*s,w=float(g.width);
+    void drawTabs(Reactive& g,HWND hwnd,const std::vector<std::wstring>& names,int active,const std::vector<bool>& unread){
+        int count=int(names.size());
+        float s=g.pad/20.f,top=0,h=float(g.head),w=float(g.width);
         unsigned accent=g.accents[g.scene];
-        g.rect(0,top,w,h,0x120d26);
-        g.rect(0,top,w,1,0x37254f);
+        // Same color as the DWM caption so the strip reads as part of the title bar.
+        g.rect(0,top,w,h,0x19132f);
+        g.rect(0,top+h-1,w,1,0x37254f);
         POINT mouse;GetCursorPos(&mouse);ScreenToClient(hwnd,&mouse);
         auto hover=hitTab(mouse.x,mouse.y);
         tabRects.assign(count,{});
@@ -33,7 +34,7 @@ struct Controls {
         plusRect={};
         float x=10*s,limit=w-46*s;
         float tw=std::clamp((limit-x)/std::max(1,count)-4*s,84*s,200*s);
-        float y0=top+5*s,y1=top+h-3*s,cy=(y0+y1)*.5f;
+        float y0=top+4*s,y1=top+h-4*s,cy=(y0+y1)*.5f;
         for(int i=0;i<count && x+tw<=limit;i++){
             bool on=i==active,lit=hover.index==i;
             g.brush->SetColor(ColorF(on?0x31244fu:lit?0x261d42u:0x1a1433u));
@@ -41,7 +42,7 @@ struct Controls {
             if(on)g.rect(x+9*s,y1-2*s,tw-18*s,2*s,accent);
             g.dc->PushAxisAlignedClip(RectF(x+8*s,y0,x+tw-26*s,y1),D2D1_ANTIALIAS_MODE_ALIASED);
             g.text(std::format(L"{}",i+1),x+11*s,y0,20*s,y1-y0,on?accent:0x8f82ad,5);
-            g.text(title,x+27*s,y0,tw,y1-y0,on?0xf5f0ff:0xb0a2cc,4);
+            g.text(names[i],x+27*s,y0,tw,y1-y0,on?0xf5f0ff:0xb0a2cc,4);
             g.dc->PopAxisAlignedClip();
             float cx=x+tw-15*s;
             if(on||lit){
@@ -66,11 +67,11 @@ struct Controls {
         return 0;
     }
     void draw(Reactive& g,HWND hwnd,const std::wstring& title,bool fx,bool demo,bool panel,double fps,int hz,float dt){
-        float s=g.pad/20.f,top=float(g.height-g.foot)+strip*s,w=float(g.width),h=float(g.foot)-strip*s;
+        float s=g.pad/20.f,top=float(g.height-g.foot),w=float(g.width),h=float(g.foot);
         float mid=top+h*.5f;
         unsigned aqua=0x52f6ec,pink=0xff5bad;
         g.rect(0,top,w,h,0x19132f);
-        g.rect(0,top,w,1,0x2a1d44);
+        g.rect(0,top,w,1,0x37254f);
         float icon=38*s;
         for(int i=-8;i<=8;i++){
             float r=std::sqrt(81.f-i*i)*1.95f*s;

@@ -23,12 +23,12 @@ struct Reactive : Letters {
             if(clearing){
                 float edge=i%2?1.f:-1.f;
                 px=width*(.5f+.46f*edge);
-                py=(height-foot)*(.54f+.43f*std::sin(k));
+                py=(height-foot-head)*(.54f+.43f*std::sin(k));
                 dx=-edge*ch*(2.6f+2.3f*std::cos(k*4));
                 dy=ch*std::sin(k*3)*2;
             }else{
                 px=width*(.5f+.48f*std::sin(k));
-                py=float(height-foot);
+                py=float(height-foot-head);
                 dx=ch*std::cos(k*4)*1.5f;
                 dy=-ch*(1.8f+1.6f*std::sin(3*k));
             }
@@ -41,7 +41,8 @@ struct Reactive : Letters {
         }
     }
     void shake(double t,bool on){
-        camera=Matrix3x2F::Identity();
+        // The terminal sits below the tab strip.
+        camera=Matrix3x2F::Translation(0,float(head));
         float age=float(t-impactTime);
         float u=age/(clearing?.22f:.155f);
         if(!on||!prefs.values[Settings::ShakeOn]||u<0||u>=1)return;
@@ -49,7 +50,7 @@ struct Reactive : Letters {
         float dx=std::round(strength*(clearing?10.f:4.f)*std::sin(32*u));
         float dy=std::round(strength*(clearing?7.f:8.f)*std::sin(22*u));
         peak[clearing]=std::max(peak[clearing],std::hypot(dx,dy));
-        camera=Matrix3x2F::Translation(dx,dy);
+        camera=Matrix3x2F::Translation(dx,dy+head);
     }
     enum Kind { Tap, Submit, Erase, Arrive, Depart, Paste, Count };
     struct Burst {

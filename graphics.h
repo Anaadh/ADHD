@@ -49,7 +49,7 @@ struct Graphics {
         check(names->GetString(0,name,256));
         family=name;
     }
-    int width{},height{},cw=10,ch=22,pad=16,foot=34;
+    int width{},height{},cw=10,ch=22,pad=16,foot=34,head=0; // head: tab strip on top
     bool software=false;
     // Signals when the swap chain can take another frame: one per vblank.
     HANDLE frameWait=nullptr;
@@ -64,7 +64,7 @@ struct Graphics {
         return 60;
     }
     COORD grid() const {
-        return {short(std::max(2,(width-2*pad)/cw)), short(std::max(1,(height-pad-foot)/ch))};
+        return {short(std::max(2,(width-2*pad)/cw)), short(std::max(1,(height-head-pad-foot)/ch))};
     }
     void init(HWND hwnd) {
         auto create=[&](D3D_DRIVER_TYPE type){
@@ -111,7 +111,7 @@ struct Graphics {
         width=std::max(1L,r.right); height=std::max(1L,r.bottom);
         float scale=GetDpiForWindow(hwnd)/96.f;
         cw=std::max(5,int(std::round(points*scale*.6f)));
-        ch=int(std::round(cw*2.23f)); pad=int(20*scale); foot=int(92*scale); // 32 tab strip + 60 controls
+        ch=int(std::round(cw*2.23f)); pad=int(20*scale); foot=int(60*scale); head=int(34*scale);
         for(int i=0;i<6;i++){
             auto& f=i==5?miniFont:i==4?label:font[i];
             f.Reset();

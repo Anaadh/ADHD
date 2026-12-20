@@ -34,6 +34,37 @@ The footer buttons also work by mouse. JetBrains Mono NL Nerd Font Mono is loade
 
 F9 moves the displayed cursor only. Keyboard input still goes to the shell. Leave the demo before typing. The footer shows the render loop rate and average frame interval while animating. A frame-latency waitable swap chain paces one frame per display refresh. Minimized windows pause rendering. F8 saves GPU power while reading.
 
+## Agent control (MCP)
+
+`ADHD.exe --mcp` is a small MCP server on stdio. It lets an AI agent drive the tabs of a running ADHD window. Every shell that ADHD starts gets `ADHD_PIPE` (the window's control pipe) and `ADHD_TAB` (its own tab id). An agent started inside a tab therefore controls its own window. Outside ADHD, the server uses the first ADHD window it finds.
+
+| Tool | What it does |
+| --- | --- |
+| `list_tabs` | Lists tabs with id, title, active, unread and `self` (the agent's own tab) |
+| `new_tab` | Opens a tab with an optional title, starting folder and command to run |
+| `close_tab` | Closes a tab. Closing the agent's own tab needs `force`. |
+| `select_tab` | Switches the window to a tab |
+| `rename_tab` | Changes a tab's label |
+| `send_text` | Types text into a tab. Newlines become Enter. |
+| `read_tab` | Returns the visible text of a tab, optionally only the last N lines |
+| `notify` | Shows a banner in the window for 1 to 30 seconds |
+
+Register it with Claude Code:
+
+```powershell
+claude mcp add adhd -- "C:\path\to\ADHD.exe" --mcp
+```
+
+For Codex, add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.adhd]
+command = "C:\\path\\to\\ADHD.exe"
+args = ["--mcp"]
+```
+
+The pipe `\\.\pipe\ADHD-<pid>` refuses remote clients and accepts only the user who started ADHD. `send_text` types into a shell, so an agent with this server can run commands in any tab.
+
 ## Build and test
 
 Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CMake. CMake downloads the pinned libghostty-vt 1.1.0 Windows archive on first configure.

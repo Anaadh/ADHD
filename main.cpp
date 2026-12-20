@@ -9,6 +9,7 @@
 #include "notes.h"
 #include "music.h"
 #include <functional>
+#include <wincodec.h>
 #include <chrono>
 #include <memory>
 
@@ -161,8 +162,11 @@ struct App : Reactive {
             return;
         }
         auto r=videoRect(videoWidth());
-        bool left=player.open && (prefs.values[Settings::PipCorner]%2==0);
-        dock=player.open?int(r.right-r.left+24*s):0;
+        // Float: the text keeps the full width and the video covers the lines
+        // behind it. Wrap: the text keeps clear of the video's whole column.
+        bool wrap=player.open && prefs.values[Settings::VideoWrap];
+        bool left=wrap && (prefs.values[Settings::PipCorner]%2==0);
+        dock=wrap?int(r.right-r.left+24*s):0;
         shiftX=left?dock:0;
         player.place(r,{0,0,LONG(width),LONG(height)});
     }
@@ -189,7 +193,7 @@ struct App : Reactive {
         return {LONG(vx),LONG(vy),LONG(vx+w),LONG(vy+h)};
     }
     // Grip strip above the video: drag to move, the inner end resizes.
-    enum { GripNone, GripMove, GripResize, GripClose };
+    enum { GripNone, GripMove, GripResize, GripClose, GripWrap };
     int gripHit(int px,int py)const{
         if(!player.framed())return GripNone;
         auto& b=player.corner;
@@ -205,6 +209,8 @@ struct App : Reactive {
         float outer=left?b.left+24*s:b.right-24*s;     // close at the window edge
         if(left?px>=inner:px<=inner)return GripResize;
         if(left?px<=outer:px>=outer)return GripClose;
+        float wrapEdge=left?outer+24*s:outer-24*s;
+        if(left?px<=wrapEdge:px>=wrapEdge)return GripWrap;
         return GripMove;
     }
     struct Drag {int kind=GripNone;POINT start{};RECT from{};} drag;
@@ -212,6 +218,13 @@ struct App : Reactive {
     void gripDown(int px,int py){
         drag={gripHit(px,py),{px,py},player.corner};
         if(drag.kind==GripClose){drag.kind=GripNone;player.hide();refresh=resizePending=true;return;}
+        if(drag.kind==GripWrap){
+            drag.kind=GripNone;
+            set(Settings::VideoWrap,!prefs.values[Settings::VideoWrap]);
+            double t=now();
+            toast={prefs.values[Settings::VideoWrap]?L"Wrap: the text keeps clear of the video's column.":L"Float: the text uses the full width, under the video too.",t,t+3};
+            layout();return;
+        }
         SetCapture(hwnd);
     }
     void gripMove(int px,int py){
@@ -436,9 +449,55 @@ struct App : Reactive {
             rect(tx,y1-7*s,tw*frac,1.5f*s,accent);
         }
     }
+    // Saves an image on the clipboard as a PNG and returns its path.
+    std::wstring clipboardImage(){
+        UINT pngFormat=RegisterClipboardFormatW(L"PNG");
+        if(!IsClipboardFormatAvailable(pngFormat) && !IsClipboardFormatAvailable(CF_BITMAP) && !IsClipboardFormatAvailable(CF_DIB))return {};
+        wchar_t tmp[MAX_PATH]{};
+        GetTempPathW(MAX_PATH,tmp);
+        auto dir=std::filesystem::path(tmp)/L"ADHD"/L"paste";
+        std::error_code ec;
+        std::filesystem::create_directories(dir,ec);
+        SYSTEMTIME st;GetLocalTime(&st);
+        auto file=dir/std::format(L"image-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}.png",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
+        if(!OpenClipboard(hwnd))return {};
+        bool ok=false;
+        // Browsers and the Snipping Tool also offer the PNG bytes directly.
+        if(HANDLE mem=GetClipboardData(pngFormat)){
+            if(auto p=GlobalLock(mem)){
+                std::ofstream(file,std::ios::binary).write((const char*)p,GlobalSize(mem));
+                GlobalUnlock(mem);ok=true;
+            }
+        }else if(auto bmp=(HBITMAP)GetClipboardData(CF_BITMAP)){
+            ComPtr<IWICImagingFactory> wic;ComPtr<IWICBitmap> image;ComPtr<IWICStream> stream;
+            ComPtr<IWICBitmapEncoder> encoder;ComPtr<IWICBitmapFrameEncode> frame;
+            ok=SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))) &&
+               SUCCEEDED(wic->CreateBitmapFromHBITMAP(bmp,nullptr,WICBitmapIgnoreAlpha,&image)) &&
+               SUCCEEDED(wic->CreateStream(&stream)) &&
+               SUCCEEDED(stream->InitializeFromFilename(file.c_str(),GENERIC_WRITE)) &&
+               SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder)) &&
+               SUCCEEDED(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache)) &&
+               SUCCEEDED(encoder->CreateNewFrame(&frame,nullptr)) &&
+               SUCCEEDED(frame->Initialize(nullptr)) &&
+               SUCCEEDED(frame->WriteSource(image.Get(),nullptr)) &&
+               SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+        }
+        CloseClipboard();
+        return ok?file.wstring():std::wstring{};
+    }
     void paste(){
         std::wstring data=clipboard();
-        if(data.empty())return;
+        if(data.empty()){
+            // An image pastes as the path of a saved PNG. Claude Code and
+            // Codex attach an image path; a shell gets a usable file name.
+            std::wstring path=clipboardImage();
+            if(path.empty())return;
+            if(path.find(L' ')!=std::wstring::npos)path=L"\""+path+L"\"";
+            double t=now();
+            toast={L"Image saved and pasted as a file path.",t,t+2.5};
+            input(utf8(path),Paste);
+            return;
+        }
         std::string out;
         for(char c:utf8(data)){
             if(c=='\n'){if(out.empty() || out.back()!='\r')out+='\r';}
@@ -874,6 +933,12 @@ return el.tagName.toLowerCase();
             return true;
         }
         if(ctrl && shift && k=='C'){copy();return true;}
+        // Ctrl+C copies when text is selected, else it interrupts as usual.
+        if(ctrl && !shift && k=='C' && anchor>=0){
+            copy();
+            double t=now();toast={L"Copied.",t,t+1.2};refresh=true;
+            return true;
+        }
         if(k==Controls::VideoKey || (ctrl && shift && k=='Y')){video();return true;}
         if(ctrl && shift && k=='S'){shortsFeed();return true;}
         if(ctrl && shift && k=='B'){webBrowser();return true;}
@@ -954,7 +1019,7 @@ return el.tagName.toLowerCase();
                         auto edge=side&&!end?IDC_SIZEWE:end&&!side?IDC_SIZENS:left==top?IDC_SIZENWSE:IDC_SIZENESW;
                         SetCursor(LoadCursor(nullptr,edge));return TRUE;
                     }
-                    auto shape=g==GripClose||a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||a->miniHit(pt.x,pt.y)||inPanel>=0?IDC_HAND:
+                    auto shape=g==GripClose||g==GripWrap||a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||a->miniHit(pt.x,pt.y)||inPanel>=0?IDC_HAND:
                         inPanel==Panel::Empty||pt.y>=a->height-a->foot||pt.y<a->head?IDC_ARROW:IDC_IBEAM;
                     SetCursor(LoadCursor(nullptr,shape));return TRUE;
                 }
@@ -1178,6 +1243,16 @@ return el.tagName.toLowerCase();
             unsigned cc=hot==GripClose?0xff5bad:0x8f82ad;
             line(cxx-4*s,cy-4*s,cxx+4*s,cy+4*s,cc,1,1.4f*s);
             line(cxx-4*s,cy+4*s,cxx+4*s,cy-4*s,cc,1,1.4f*s);
+            // Wrap button: lines beside a box when on, full lines when floating.
+            float wx=left?b.left+36*s:b.right-36*s;
+            bool wrapOn=prefs.values[Settings::VideoWrap]!=0;
+            unsigned wc=hot==GripWrap?0xffffff:wrapOn?accent:0x8f82ad;
+            for(int i=-1;i<=1;i++){
+                float ly=cy+i*3.5f*s;
+                if(wrapOn)line(wx-6*s,ly,wx,ly,wc,1,1.3f*s);
+                else line(wx-6*s,ly,wx+6*s,ly,wc,1,1.3f*s);
+            }
+            if(wrapOn)rect(wx+2*s,cy-4.5f*s,4.5f*s,9*s,wc,.9f);
         }
         if(notes.shown)frame(notes.bounds,0);
         if(browser.shown){

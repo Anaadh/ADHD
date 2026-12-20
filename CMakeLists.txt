@@ -25,7 +25,7 @@ target_compile_options(ADHD PRIVATE /utf-8 /W4 /wd4244 /wd4267 /bigobj /await:st
 set_property(TARGET ADHD PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_include_directories(ADHD PRIVATE "${vt}/include" "${wv2}/build/native/include")
 target_link_libraries(ADHD PRIVATE "${vt}/lib/ghostty-vt.lib" d3d11 dxgi d2d1 dwrite dwmapi xaudio2 dxguid
-  "${wv2}/build/native/x64/WebView2LoaderStatic.lib" version shlwapi windowsapp ole32)
+  "${wv2}/build/native/x64/WebView2LoaderStatic.lib" version shlwapi windowsapp ole32 windowscodecs)
 add_custom_command(TARGET ADHD POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${vt}/bin/ghostty-vt.dll" "$<TARGET_FILE_DIR:ADHD>"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${vt}/LICENSE" "$<TARGET_FILE_DIR:ADHD>/Ghostty-LICENSE.txt")

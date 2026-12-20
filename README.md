@@ -19,6 +19,8 @@ ADHD Miami Vice is a Windows x64 terminal prototype. It renders with VSync at th
 | Ctrl + V or Shift + Insert | Paste text |
 | Alt + V | Forward image paste to Claude Code on Windows or WSL. Claude handles the clipboard and shows an attachment chip. |
 | Right-click | Copy selection or paste |
+| Ctrl + C | Copy the selection; with nothing selected, interrupt as usual |
+| Ctrl + V with an image | Save it as a PNG and paste its path. Claude Code and Codex attach it. |
 | Ctrl + Shift + Y or footer YouTube | Open or close the corner YouTube player |
 | Ctrl + Shift + S | Open or close the YouTube Shorts feed |
 | Ctrl + Shift + B | Open or close the agent browser pane |
@@ -51,7 +53,7 @@ Shorts show the video only, without the YouTube page: click the video to pause, 
 
 The video floats like picture-in-picture on a phone. Drag the dotted strip above it to move it; let go and it snaps into the nearest corner. Drag any edge or corner of the frame, like a window, to make it bigger or smaller; the edge lights up when you can. The diagonal grip at the strip's inner end, the mouse wheel over the strip, and Ctrl + Alt + Up / Down do the same. The × closes it. Corner and size are saved, separately for videos and Shorts. Agents can set them with the `youtube` tool's `corner` and `size`.
 
-The terminal text reflows live beside the video, on whichever side it is not. A terminal has one line width for every row, so the text keeps clear of the video's whole column rather than flowing around it.
+The lines button in the strip switches how text and video share the window. Float (the default) keeps the full width, so text under the video is normal and only the lines behind it are covered. Wrap reflows the text beside the video, keeping clear of its whole column. A terminal has one line width for every row, so text cannot be narrow beside the video and full width below it at the same time.
 
 The terminal text reflows beside any open pane, so nothing hides under it. The right side holds one pane at a time: the player, the browser or the notes pad.
 

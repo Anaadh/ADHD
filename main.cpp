@@ -3,6 +3,7 @@
 #include "panel.h"
 #include "prompt.h"
 #include <chrono>
+#include <memory>
 
 using Clock=std::chrono::steady_clock;
 double now(){return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();}
@@ -10,7 +11,14 @@ bool pressed(int k){return (GetKeyState(k)&0x8000)!=0;}
 
 struct App : Reactive {
     HWND hwnd{};
-    Session shell;
+    // One shell per tab. Background tabs keep reading output so nothing stalls.
+    std::vector<std::unique_ptr<Session>> tabs;
+    std::vector<bool> unread;
+    int active=0;
+    bool switching=false;
+    std::wstring command;
+    static constexpr int maxTabs=12;
+    Session& shell(){return *tabs[active];}
     Controls controls;
     Panel panel;
     int hz=60;
@@ -60,8 +68,8 @@ struct App : Reactive {
     void input(std::string_view bytes,Kind kind=Tap){
         press(kind,now(),fx);
         anchor=-1; scroll=0;
-        ghostty_terminal_scroll_viewport(shell.term,{GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM});
-        shell.send(bytes); refresh=true; rebuild=true;
+        ghostty_terminal_scroll_viewport(shell().term,{GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM});
+        shell().send(bytes); refresh=true; rebuild=true;
     }
     void paste(){
         if(!OpenClipboard(hwnd))return;
@@ -76,20 +84,20 @@ struct App : Reactive {
             if(c=='\n'){if(out.empty() || out.back()!='\r')out+='\r';}
             else if(c=='\r'||c=='\t'||(unsigned char)c>=32)out+=c;
         }
-        if(shell.mode(GHOSTTY_MODE_BRACKETED_PASTE))out="\033[200~"+out+"\033[201~";
+        if(shell().mode(GHOSTTY_MODE_BRACKETED_PASTE))out="\033[200~"+out+"\033[201~";
         else if(out.find('\r')!=std::string::npos &&
           MessageBoxW(hwnd,L"Multiple lines can run commands immediately. Paste them?",L"ADHD",MB_YESNO|MB_DEFBUTTON2)!=IDYES)return;
         input(out,Paste);
     }
     void wheel(int delta){
         GhosttyTerminalScreen screen{};
-        ghostty_terminal_get(shell.term,GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,&screen);
+        ghostty_terminal_get(shell().term,GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,&screen);
         if(screen==GHOSTTY_TERMINAL_SCREEN_ALTERNATE){
             input(delta<0?"\033[A":"\033[B");return;
         }
         GhosttyTerminalScrollViewport move{GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA};
         move.value.delta=delta;
-        ghostty_terminal_scroll_viewport(shell.term,move);
+        ghostty_terminal_scroll_viewport(shell().term,move);
         manualScroll=true;
         anchor=-1; refresh=rebuild=true;
     }
@@ -140,12 +148,46 @@ struct App : Reactive {
         refresh=true;
         return true;
     }
+    void select(int i){
+        if(i<0 || i>=int(tabs.size()))return;
+        active=i; unread[i]=false;
+        // The new tab repaints in full on the next frame without old effects.
+        resetFX(); flights.clear();
+        anchor=-1; x=-1; scroll=0; bar={}; manualScroll=false;
+        switching=refresh=rebuild=true;
+    }
+    void newTab(){
+        if(int(tabs.size())>=maxTabs)return;
+        auto tab=std::make_unique<Session>();
+        tab->start(grid(),command);
+        tabs.push_back(std::move(tab));
+        unread.push_back(false);
+        select(int(tabs.size())-1);
+    }
+    // Returns false when the last tab closed.
+    bool closeTab(int i){
+        if(i<0 || i>=int(tabs.size()))return true;
+        tabs.erase(tabs.begin()+i);
+        unread.erase(unread.begin()+i);
+        if(tabs.empty())return false;
+        if(i<active)--active;
+        if(i<=active)select(std::min(active,int(tabs.size())-1));
+        refresh=true;
+        return true;
+    }
     bool key(WPARAM k){
         bool ctrl=pressed(VK_CONTROL),shift=pressed(VK_SHIFT);
         if(k==Controls::SettingsKey || (ctrl && k==VK_OEM_COMMA)){
             panel.open=!panel.open;panel.drag=-1;refresh=true;return true;
         }
         if(panel.open && !ctrl && panelKey(k))return true;
+        if(ctrl && shift && k=='T'){newTab();return true;}
+        if(ctrl && shift && k=='W'){if(!closeTab(active))PostQuitMessage(0);return true;}
+        if(ctrl && k==VK_TAB){
+            int n=int(tabs.size());
+            if(n>1)select((active+(shift?n-1:1))%n);
+            return true;
+        }
         if(ctrl && shift && k=='C'){copy();return true;}
         if((ctrl && k=='V')||(shift && k==VK_INSERT)){paste();return true;}
         if(ctrl && (k==VK_OEM_PLUS||k==VK_OEM_MINUS||k=='0')){
@@ -173,7 +215,7 @@ struct App : Reactive {
             case VK_RETURN:input(shift?"\033\r":"\r",Submit);return true;
         }
         if(suffix){
-            std::string seq=mod==1?(shell.mode(GHOSTTY_MODE_CURSOR_KEYS)?"\033O":"\033["):std::format("\033[1;{}",mod);
+            std::string seq=mod==1?(shell().mode(GHOSTTY_MODE_CURSOR_KEYS)?"\033O":"\033["):std::format("\033[1;{}",mod);
             input(seq+suffix);return true;
         }
         if(k>=VK_F1 && k<=VK_F4){input(std::string("\033O")+char('P'+k-VK_F1));return true;}
@@ -202,12 +244,17 @@ struct App : Reactive {
                 if(LOWORD(l)==HTCLIENT){
                     POINT pt;GetCursorPos(&pt);ScreenToClient(w,&pt);
                     int inPanel=a->panel.open?a->panel.hit(float(pt.x),float(pt.y)):Panel::Outside;
-                    auto shape=a->controls.hit(pt.x,pt.y)||inPanel>=0?IDC_HAND:
+                    auto shape=a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||inPanel>=0?IDC_HAND:
                         inPanel==Panel::Empty||pt.y>=a->height-a->foot?IDC_ARROW:IDC_IBEAM;
                     SetCursor(LoadCursor(nullptr,shape));return TRUE;
                 }
                 break;
-            case WM_LBUTTONDOWN:
+            case WM_LBUTTONDOWN:{
+                auto tab=a->controls.hitTab(short(LOWORD(l)),short(HIWORD(l)));
+                if(tab.kind==Controls::TabSelect){if(tab.index!=a->active)a->select(tab.index);a->panel.open=false;return 0;}
+                if(tab.kind==Controls::TabClose){if(!a->closeTab(tab.index))PostQuitMessage(0);return 0;}
+                if(tab.kind==Controls::TabNew){a->newTab();return 0;}
+            }
                 if(int button=a->controls.hit(LOWORD(l),HIWORD(l))){a->key(button);return 0;}
                 if(a->panel.open && a->panelClick(short(LOWORD(l)),short(HIWORD(l))))return 0;
                 if(HIWORD(l)>=a->height-a->foot)return 0;
@@ -219,6 +266,11 @@ struct App : Reactive {
             case WM_LBUTTONUP:
                 if(a->panel.drag>=0){a->prefs.save(a->panel.drag);a->panel.drag=-1;ReleaseCapture();a->refresh=true;return 0;}
                 ReleaseCapture();if(a->anchor==a->end)a->anchor=-1;a->refresh=true;return 0;
+            case WM_MBUTTONDOWN:{
+                auto tab=a->controls.hitTab(short(LOWORD(l)),short(HIWORD(l)));
+                if(tab.kind==Controls::TabSelect && !a->closeTab(tab.index))PostQuitMessage(0);
+                return 0;
+            }
             case WM_RBUTTONDOWN:if(a->anchor>=0)a->copy();else a->paste();return 0;
             case WM_CHAR:{
                 static wchar_t hi=0;
@@ -236,8 +288,10 @@ struct App : Reactive {
     void layout(){
         atlas.Reset();
         resize(hwnd,points);
-        check(ResizePseudoConsole(shell.console,grid()));
-        vt(ghostty_terminal_resize(shell.term,grid().X,grid().Y,cw,ch));
+        for(auto& tab:tabs){
+            check(ResizePseudoConsole(tab->console,grid()));
+            vt(ghostty_terminal_resize(tab->term,grid().X,grid().Y,cw,ch));
+        }
         resizePending=false; refresh=rebuild=true;
         hz=refreshRate(hwnd);
         anchor=-1;x=-1;scroll=0;
@@ -250,7 +304,7 @@ struct App : Reactive {
         if(!totalFrames++) firstFrame=t;
         if(rebuild){
             GhosttyTerminalScrollbar next{};
-            ghostty_terminal_get(shell.term,GHOSTTY_TERMINAL_DATA_SCROLLBAR,&next);
+            ghostty_terminal_get(shell().term,GHOSTTY_TERMINAL_DATA_SCROLLBAR,&next);
             auto diff=int64_t(next.offset)-int64_t(bar.offset);
             // ConPTY can reset the history offset as part of a screen clear.
             bool resetHistory=next.total<bar.total && next.offset==0 && !manualScroll;
@@ -264,7 +318,7 @@ struct App : Reactive {
             else shiftFX(shift);
             bar=next;
             std::vector<Delta> pending;
-            update(shell,full,moving,shift,[&](int col,int row,bool removed,const std::wstring& glyph,Ink ink){
+            update(shell(),full,moving,shift,[&](int col,int row,bool removed,const std::wstring& glyph,Ink ink){
                 if(!emit)return;
                 pending.push_back({col,row,removed,glyph,ink});
             });
@@ -318,14 +372,14 @@ struct App : Reactive {
             tx=width*(.5f+.37f*float(sin(t*3.8)));
             ty=height*(.54f+.22f*float(sin(t*5.7)));
         }
-        bool active=false;
+        bool cursorMoving=false;
         if(demo || (cursor.visible && cursor.viewport_has_value)){
             if(!fx||x<0||!fading.empty()||std::hypot(x-tx,y-ty)>width*.55f){x=tx;y=ty;}
             float ox=x,oy=y;
             float a=1-std::exp(-float(dt)*72);
             x+=(tx-x)*a;y+=(ty-y)*a;
             if(std::hypot(tx-x,ty-y)<.2f){x=tx;y=ty;}
-            else active=true;
+            else cursorMoving=true;
             float dx=(ox-x)*float(.018/dt),dy=(oy-y)*float(.018/dt);
             float cap=std::max(1.f,std::hypot(dx,dy)/(cw*9));
             dx/=cap;dy/=cap;
@@ -348,6 +402,7 @@ struct App : Reactive {
             rect(width-6,pad+(bottom-pad)*bar.offset/bar.total,3,
                  std::max(8.f,(bottom-pad)*bar.len/bar.total),accent,.65f);
         }
+        controls.drawTabs(*this,hwnd,title,int(tabs.size()),active,unread);
         controls.draw(*this,hwnd,title,fx,demo,panel.open,fps,hz,float(dt));
         panel.draw(*this,hwnd,fx,hz);
         check(dc->EndDraw());
@@ -366,7 +421,7 @@ struct App : Reactive {
         scroll*=std::exp(-float(dt)*35);
         bool settling=scroll!=0 && std::abs(scroll)<.2f;
         if(settling)scroll=0;
-        refresh=fx||active||demo||scroll!=0||settling||panel.drag>=0;
+        refresh=fx||cursorMoving||demo||scroll!=0||settling||panel.drag>=0;
     }
 
 
@@ -374,18 +429,20 @@ struct App : Reactive {
         args.erase(args.find_last_not_of(L" \t\r\n")+1);
         smoke=args==L"--smoke";
         bool testCodex=args==L"--test-codex";
+        bool testTabs=args==L"--test-tabs";
         benchmark=args==L"--benchmark" || args==L"--test-fx";
         wchar_t dir[MAX_PATH]{};
         GetSystemDirectoryW(dir,MAX_PATH);
         std::wstring system=dir;
-        std::wstring command=L"\""+system+L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo";
+        command=L"\""+system+L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo";
         if(benchmark){
             demo=true;
             command+=L" -NoProfile -Command \"1..60 | ForEach-Object { Write-Host ('Render test  /  row ' + $_) -ForegroundColor Cyan }; $v=Read-Host; Write-Host ('INPUT_' + $v); foreach ($chunk in ('Streaming',' terminal',' output',' one',' token',' at',' a',' time')) { Write-Host -NoNewline -ForegroundColor Magenta $chunk; Start-Sleep -Milliseconds 70 }; Start-Sleep -Milliseconds 1450; Clear-Host; Write-Host READY; $key=[Console]::ReadKey($true); if($key.Key -eq 'Escape'){ $key=[Console]::ReadKey($true); if($key.Key -eq 'V'){Write-Host ALT_V_OK} } elseif($key.Key -eq 'V' -and ($key.Modifiers -band [ConsoleModifiers]::Alt)){Write-Host ALT_V_OK}; Start-Sleep 15\"";
         }
         if(args==L"--wsl"){command=L"\""+system+L"\\wsl.exe\"";title=L"WSL";}
         if(smoke)command+=L" -NoProfile";
-        if(!benchmark && !testCodex && args!=L"--wsl" && args!=L"--plain")command+=promptCommand;
+        if(testTabs)command+=L" -NoProfile";
+        if(!benchmark && !testCodex && !testTabs && args!=L"--wsl" && args!=L"--plain")command+=promptCommand;
         if(testCodex)command+=L" -Command \"Write-Host $env:TERM; codex.exe\"";
         WNDCLASSW wc{};
         wc.hInstance=instance; wc.lpfnWndProc=proc; wc.lpszClassName=L"ADHDWindow";
@@ -400,7 +457,7 @@ struct App : Reactive {
         DwmSetWindowAttribute(hwnd,36,&ink,sizeof(ink));
         init(hwnd);
         prepare();
-        bool test=benchmark||testCodex||smoke;
+        bool test=benchmark||testCodex||smoke||testTabs;
         prefs.load(test);
         intensity=prefs.values[Settings::Level];
         scene=prefs.values[Settings::Scene];
@@ -414,9 +471,10 @@ struct App : Reactive {
         // to its children without touching the parent or persistent settings.
         win(SetEnvironmentVariableW(L"TERM",L"xterm-256color"));
         win(SetEnvironmentVariableW(L"COLORTERM",L"truecolor"));
-        shell.start(grid(),command);
+        newTab();
+        switching=false;
         SetWindowLongPtr(hwnd,GWLP_USERDATA,(LONG_PTR)this);
-        if(!smoke && !testCodex && args!=L"--test-fx")ShowWindow(hwnd,benchmark?SW_SHOWNOACTIVATE:SW_SHOW);
+        if(!smoke && !testCodex && !testTabs && args!=L"--test-fx")ShowWindow(hwnd,benchmark?SW_SHOWNOACTIVATE:SW_SHOW);
         HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
         if(!timer)timer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
         win(timer!=nullptr);
@@ -438,7 +496,11 @@ struct App : Reactive {
                 TranslateMessage(&m);
                 DispatchMessage(&m);
             }
-            if(WaitForSingleObject(shell.process,0)==WAIT_OBJECT_0)return (smoke||benchmark||testCodex)?3:0;
+            for(int i=int(tabs.size())-1;i>=0;i--){
+                if(WaitForSingleObject(tabs[i]->process,0)!=WAIT_OBJECT_0)continue;
+                if(smoke||benchmark||testCodex||testTabs)return 3;
+                if(!closeTab(i))return 0;
+            }
             double t=now();
             if(smoke && !sent && t-started>.65){
                 SetWindowPos(hwnd,nullptr,0,0,1000,620,SWP_NOMOVE|SWP_NOZORDER);
@@ -446,6 +508,24 @@ struct App : Reactive {
                 sent=true;
             }
             if(benchmark)scene=std::min(2,int((t-started)/1.6));
+            // Hidden tab test: two shells, switch back, close the first.
+            if(testTabs){
+                auto screen=[&]{std::wstring all;for(auto& c:lines)all+=c;return all;};
+                auto has=[&](const wchar_t* mark){return screen().find(mark)!=std::wstring::npos;};
+                double age=t-started;
+                if(step==0 && age>1.2){input("echo ('TAB' + '_ONE')\r");++step;}
+                else if(step==1 && age>2.4){newTab();++step;}
+                else if(step==2 && age>3.6){input("echo ('TAB' + '_TWO')\r");++step;}
+                else if(step==3 && age>4.8){
+                    if(tabs.size()!=2||active!=1||!has(L"TAB_TWO")||has(L"TAB_ONE"))return 6;
+                    select(0);++step;
+                }else if(step==4 && age>5.4){
+                    if(!has(L"TAB_ONE")||has(L"TAB_TWO"))return 7;
+                    closeTab(0);++step;
+                }else if(step==5 && age>6.0){
+                    return tabs.size()==1 && active==0 && has(L"TAB_TWO") && !has(L"TAB_ONE")?0:8;
+                }
+            }
             if(benchmark && step<12 && t-started>.8+step*.08){
                 constexpr int codes[]={'O','X',VK_BACK,'K',' ','M','I','A','M','I','!',VK_RETURN};
                 PostMessage(hwnd,step==2||step==11?WM_KEYDOWN:WM_CHAR,codes[step],0);
@@ -457,14 +537,19 @@ struct App : Reactive {
             }
             if(benchmark && !up && t-started>2.7){wheel(-3);up=true;}
             if(benchmark && !down && t-started>3.2){wheel(3);down=true;}
-            if(shell.pump())rebuild=refresh=true;
-            bool full=resizePending,visible=!IsIconic(hwnd);
-            if(full && visible)layout();
+            for(int i=0;i<int(tabs.size());i++){
+                if(!tabs[i]->pump())continue;
+                if(i==active)rebuild=refresh=true;
+                else if(!unread[i])unread[i]=refresh=true;
+            }
+            bool full=resizePending||switching,visible=!IsIconic(hwnd);
+            if(resizePending && visible)layout();
             bool save=(smoke||benchmark) && t-started>5;
             if(!frameReady && WaitForSingleObject(frameWait,0)==WAIT_OBJECT_0)frameReady=true;
             if((refresh||save||full) && frameReady && visible){
                 paint(t,full,save);
                 frameReady=false;
+                switching=false;
                 if(testCodex){
                     std::wstring screen;
                     for(auto& c:lines)screen+=c.empty()?L" ":c;
@@ -496,17 +581,18 @@ struct App : Reactive {
             }
             // Animating: sleep until the swap chain wants a frame, so the
             // render rate matches the display refresh. Tests also poll.
-            HANDLE waits[]={shell.process,shell.ready,frameWait};
+            std::vector<HANDLE> waits;
+            for(auto& tab:tabs){waits.push_back(tab->process);waits.push_back(tab->ready);}
+            DWORD base=DWORD(waits.size());
             bool anim=(refresh||resizePending)&&!IsIconic(hwnd);
-            DWORD count=2;
-            if(anim && !frameReady)count=3;
+            if(anim && !frameReady)waits.push_back(frameWait);
             else if(anim || smoke || benchmark){
-                waits[2]=timer;count=3;
+                waits.push_back(timer);
                 LARGE_INTEGER delay{};delay.QuadPart=-10000LL*(anim?1:10);
                 SetWaitableTimer(timer,&delay,0,nullptr,nullptr,FALSE);
             }
-            DWORD woke=MsgWaitForMultipleObjectsEx(count,waits,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
-            if(count==3 && waits[2]==frameWait && woke==WAIT_OBJECT_0+2)frameReady=true;
+            DWORD woke=MsgWaitForMultipleObjectsEx(DWORD(waits.size()),waits.data(),INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            if(waits.size()>base && waits[base]==frameWait && woke==WAIT_OBJECT_0+base)frameReady=true;
         }
     }
 };

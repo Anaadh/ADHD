@@ -111,7 +111,7 @@ struct Graphics {
         width=std::max(1L,r.right); height=std::max(1L,r.bottom);
         float scale=GetDpiForWindow(hwnd)/96.f;
         cw=std::max(5,int(std::round(points*scale*.6f)));
-        ch=int(std::round(cw*2.23f)); pad=int(20*scale); foot=int(60*scale);
+        ch=int(std::round(cw*2.23f)); pad=int(20*scale); foot=int(92*scale); // 32 tab strip + 60 controls
         for(int i=0;i<6;i++){
             auto& f=i==5?miniFont:i==4?label:font[i];
             f.Reset();

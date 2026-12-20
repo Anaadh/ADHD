@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <array>
+#include <vector>
 struct Controls {
     std::array<float,35> times{};
     int head=0;
@@ -8,16 +9,68 @@ struct Controls {
     static constexpr int SettingsKey=0x10000;
     static constexpr int codes[6]={SettingsKey,VK_F6,VK_F7,VK_F8,VK_F9,VK_F10};
     RECT buttons[6]{};
+    // Tab strip along the top of the footer, in DIPs before DPI scaling.
+    static constexpr float strip=32;
+    enum TabKind { TabNone, TabSelect, TabClose, TabNew };
+    struct TabHit {int kind=TabNone,index=-1;};
+    std::vector<RECT> tabRects,closeRects;
+    RECT plusRect{};
+    TabHit hitTab(int x,int y)const{
+        for(int i=0;i<int(closeRects.size());i++)if(PtInRect(&closeRects[i],{x,y}))return {TabClose,i};
+        for(int i=0;i<int(tabRects.size());i++)if(PtInRect(&tabRects[i],{x,y}))return {TabSelect,i};
+        if(PtInRect(&plusRect,{x,y}))return {TabNew,-1};
+        return {};
+    }
+    void drawTabs(Reactive& g,HWND hwnd,const std::wstring& title,int count,int active,const std::vector<bool>& unread){
+        float s=g.pad/20.f,top=float(g.height-g.foot),h=strip*s,w=float(g.width);
+        unsigned accent=g.accents[g.scene];
+        g.rect(0,top,w,h,0x120d26);
+        g.rect(0,top,w,1,0x37254f);
+        POINT mouse;GetCursorPos(&mouse);ScreenToClient(hwnd,&mouse);
+        auto hover=hitTab(mouse.x,mouse.y);
+        tabRects.assign(count,{});
+        closeRects.assign(count,{});
+        plusRect={};
+        float x=10*s,limit=w-46*s;
+        float tw=std::clamp((limit-x)/std::max(1,count)-4*s,84*s,200*s);
+        float y0=top+5*s,y1=top+h-3*s,cy=(y0+y1)*.5f;
+        for(int i=0;i<count && x+tw<=limit;i++){
+            bool on=i==active,lit=hover.index==i;
+            g.brush->SetColor(ColorF(on?0x31244fu:lit?0x261d42u:0x1a1433u));
+            g.dc->FillRoundedRectangle(RoundedRect(RectF(x,y0,x+tw,y1),7*s,7*s),g.brush.Get());
+            if(on)g.rect(x+9*s,y1-2*s,tw-18*s,2*s,accent);
+            g.dc->PushAxisAlignedClip(RectF(x+8*s,y0,x+tw-26*s,y1),D2D1_ANTIALIAS_MODE_ALIASED);
+            g.text(std::format(L"{}",i+1),x+11*s,y0,20*s,y1-y0,on?accent:0x8f82ad,5);
+            g.text(title,x+27*s,y0,tw,y1-y0,on?0xf5f0ff:0xb0a2cc,4);
+            g.dc->PopAxisAlignedClip();
+            float cx=x+tw-15*s;
+            if(on||lit){
+                bool hot=lit&&hover.kind==TabClose;
+                if(hot)g.dot(cx,cy,9*s,0xff5bad,.25f);
+                for(int d:{-1,1})g.line(cx-4*s,cy-d*4*s,cx+4*s,cy+d*4*s,hot?0xffffff:0xb0a2cc,1,1.4f*s);
+                closeRects[i]={LONG(cx-10*s),LONG(y0),LONG(cx+10*s),LONG(y1)};
+            }else if(i<int(unread.size()) && unread[i])g.dot(cx,cy,3*s,0x52f6ec,1);
+            tabRects[i]={LONG(x),LONG(y0),LONG(x+tw),LONG(y1)};
+            x+=tw+4*s;
+        }
+        bool hot=hover.kind==TabNew;
+        g.brush->SetColor(ColorF(hot?0x31244fu:0x1a1433u));
+        g.dc->FillRoundedRectangle(RoundedRect(RectF(x,y0,x+28*s,y1),7*s,7*s),g.brush.Get());
+        float px=x+14*s;
+        g.line(px-5*s,cy,px+5*s,cy,hot?0xffffff:0xb0a2cc,1,1.5f*s);
+        g.line(px,cy-5*s,px,cy+5*s,hot?0xffffff:0xb0a2cc,1,1.5f*s);
+        plusRect={LONG(x),LONG(y0),LONG(x+28*s),LONG(y1)};
+    }
     int hit(int x,int y){
         for(int i=0;i<6;i++)if(PtInRect(&buttons[i],{x,y}))return codes[i];
         return 0;
     }
     void draw(Reactive& g,HWND hwnd,const std::wstring& title,bool fx,bool demo,bool panel,double fps,int hz,float dt){
-        float s=g.pad/20.f,top=float(g.height-g.foot),w=float(g.width),h=float(g.foot);
+        float s=g.pad/20.f,top=float(g.height-g.foot)+strip*s,w=float(g.width),h=float(g.foot)-strip*s;
         float mid=top+h*.5f;
         unsigned aqua=0x52f6ec,pink=0xff5bad;
         g.rect(0,top,w,h,0x19132f);
-        g.rect(0,top,w,1,0x37254f);
+        g.rect(0,top,w,1,0x2a1d44);
         float icon=38*s;
         for(int i=-8;i<=8;i++){
             float r=std::sqrt(81.f-i*i)*1.95f*s;

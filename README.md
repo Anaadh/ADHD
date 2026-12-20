@@ -5,6 +5,9 @@ ADHD Miami Vice is a Windows x64 terminal prototype. It renders with VSync at th
 | Key | Action |
 | --- | --- |
 | Ctrl + comma or footer Settings | Open or close the effect settings panel |
+| Ctrl + Shift + T or + in the tab strip | Open a new tab |
+| Ctrl + Shift + W, tab × or middle-click | Close a tab. Closing the last tab exits. |
+| Ctrl + Tab / Ctrl + Shift + Tab | Next / previous tab |
 | F6 | Cycle reactive intensity between Soft, Vivid (default) and Max |
 | F7 | Cycle Orbit, Rain and Signal |
 | F8 | Toggle effects and continuous rendering |
@@ -45,11 +48,12 @@ Run from a writable scratch directory. Both tests write smoke.txt and smoke.bmp 
 
 - `ADHD.exe --benchmark` opens a temporary window, cycles effects, types OX, erases X, submits OK MIAMI! to Read-Host and streams a sentence in chunks. It checks scrollback, glyph animations, shake, particle effects, muted sound playback when available and a full PowerShell clear. It captures typing.bmp, delete.bmp, enter.bmp, stream.bmp and clear.bmp. Use `--test-fx` for the same test with the window hidden.
 - `ADHD.exe --test-codex` starts the interactive Codex CLI without input and checks for a startup screen or update menu after five seconds.
+- `ADHD.exe --test-tabs` opens a hidden window with two tabs, switches back to the first, closes it and checks that each tab kept its own output.
 - `ADHD.exe --smoke` runs a hidden PowerShell session, resizes it, checks a marker and runs the installed claude.exe and codex.exe version commands. Inspect smoke.txt for version output. The exit code checks the marker only.
 
 ## Prototype scope
 
-One session per window. ConPTY and libghostty-vt handle the terminal. DirectWrite and Direct2D on D3D11 cache the text layer and composite the moving effects. Motion blur uses cursor trails and short scroll samples. Settings save to %LOCALAPPDATA%\ADHD\settings.ini. Test modes use settings-test.ini in the current directory and start from defaults. Advanced keyboard protocols, mouse reporting to full-screen apps, complex text shaping, cross-viewport selection and device loss recovery are incomplete. F6–F9 are reserved by the terminal.
+Up to 12 tabs per window, each with its own shell. Background tabs keep reading output and show a dot when they print. ConPTY and libghostty-vt handle the terminal. DirectWrite and Direct2D on D3D11 cache the text layer and composite the moving effects. Motion blur uses cursor trails and short scroll samples. Settings save to %LOCALAPPDATA%\ADHD\settings.ini. Test modes use settings-test.ini in the current directory and start from defaults. Advanced keyboard protocols, mouse reporting to full-screen apps, complex text shaping, cross-viewport selection and device loss recovery are incomplete. F6–F9 are reserved by the terminal.
 
 
 

@@ -943,6 +943,8 @@ return el.tagName.toLowerCase();
             return true;
         }
         if(k==Controls::VideoKey || (ctrl && shift && k=='Y')){video();return true;}
+        if(k==Controls::NotesKey){notePad();return true;}
+        if(k==Controls::BrowserKey){webBrowser();return true;}
         if(ctrl && shift && k=='S'){shortsFeed();return true;}
         if(ctrl && shift && k=='B'){webBrowser();return true;}
         if(ctrl && shift && k=='N'){notePad();return true;}
@@ -1271,7 +1273,7 @@ return el.tagName.toLowerCase();
             text(where,b.left+70*s,top,float(b.right-b.left),strip(),0xb0a2cc,5);
             dc->PopAxisAlignedClip();
         }
-        controls.draw(*this,hwnd,title,fx,demo,panel.open,fps,hz,float(dt),player.open);
+        controls.draw(*this,hwnd,title,fx,demo,panel.open,fps,hz,float(dt),player.open,notes.open,browser.open);
         panel.draw(*this,hwnd,fx,hz);
         drawToast(t);
         if(intro)splash.draw(*this,t-firstFrame);

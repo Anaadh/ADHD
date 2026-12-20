@@ -7,9 +7,11 @@ struct Controls {
     double elapsed=0,beatTime=0;
     // Settings comes first so it stays visible in narrow windows.
     static constexpr int SettingsKey=0x10000;
-    static constexpr int VideoKey=0x10001;
-    static constexpr int codes[7]={SettingsKey,VK_F6,VK_F7,VK_F8,VK_F9,VK_F10,VideoKey};
-    RECT buttons[7]{};
+    static constexpr int VideoKey=0x10001,NotesKey=0x10002,BrowserKey=0x10003;
+    // The panes come right after Settings so they stay visible in narrow windows.
+    static constexpr int buttonCount=9;
+    static constexpr int codes[buttonCount]={SettingsKey,NotesKey,VideoKey,BrowserKey,VK_F6,VK_F7,VK_F8,VK_F9,VK_F10};
+    RECT buttons[buttonCount]{};
     // Tab strip across the top of the window. Its height is g.head.
     enum TabKind { TabNone, TabSelect, TabClose, TabNew };
     struct TabHit {int kind=TabNone,index=-1;};
@@ -67,10 +69,10 @@ struct Controls {
         plusRect={LONG(x),LONG(y0),LONG(x+28*s),LONG(y1)};
     }
     int hit(int x,int y){
-        for(int i=0;i<7;i++)if(PtInRect(&buttons[i],{x,y}))return codes[i];
+        for(int i=0;i<buttonCount;i++)if(PtInRect(&buttons[i],{x,y}))return codes[i];
         return 0;
     }
-    void draw(Reactive& g,HWND hwnd,const std::wstring& title,bool fx,bool demo,bool panel,double fps,int hz,float dt,bool video=false){
+    void draw(Reactive& g,HWND hwnd,const std::wstring& title,bool fx,bool demo,bool panel,double fps,int hz,float dt,bool video=false,bool notes=false,bool browser=false){
         float s=g.pad/20.f,top=float(g.height-g.foot),w=float(g.width),h=float(g.foot);
         float mid=top+h*.5f;
         unsigned aqua=0x52f6ec,pink=0xff5bad;
@@ -91,12 +93,14 @@ struct Controls {
         POINT mouse;GetCursorPos(&mouse);ScreenToClient(hwnd,&mouse);
         int hover=hit(mouse.x,mouse.y);
         for(auto& r:buttons)r={};
-        const wchar_t* labels[]={L"Settings",g.levels[g.intensity],g.names[g.scene],fx?L"FX on":L"FX off",demo?L"Stop":L"Demo",g.sound.available()?(g.sound.enabled?L"SFX on":L"Muted"):L"No SFX",video?L"Close":L"YouTube"};
-        const wchar_t* icons[]={L"\uf013",L"F6",L"F7",L"F8",L"F9",L"F10",L"\uf16a"};
-        for(int i=0;i<7 && x+103*s<edge;i++){
+        const wchar_t* labels[]={L"Settings",L"Notes",L"YouTube",L"Browser",g.levels[g.intensity],g.names[g.scene],
+            fx?L"FX on":L"FX off",demo?L"Stop":L"Demo",g.sound.available()?(g.sound.enabled?L"SFX on":L"Muted"):L"No SFX"};
+        const wchar_t* icons[]={L"\uf013",L"\uf249",L"\uf16a",L"\uf0ac",L"F6",L"F7",L"F8",L"F9",L"F10"};
+        bool lit[]={panel,notes,video,browser,false,false,false,false,false};
+        for(int i=0;i<buttonCount && x+103*s<edge;i++){
             unsigned tint=i%2?pink:aqua;
             auto b=RoundedRect(RectF(x,mid-16*s,x+96*s,mid+16*s),8*s,8*s);
-            g.brush->SetColor(ColorF(hover==codes[i]||(i==0&&panel)||(i==6&&video)?0x483462u:0x2b2045u));
+            g.brush->SetColor(ColorF(hover==codes[i]||lit[i]?0x483462u:0x2b2045u));
             g.dc->FillRoundedRectangle(b,g.brush.Get());
             g.text(icons[i],x+11*s,mid-16*s,24*s,32*s,tint,5);
             g.text(labels[i],x+39*s,mid-16*s,57*s,32*s,0xece5ff,4);

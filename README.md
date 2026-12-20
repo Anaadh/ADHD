@@ -19,6 +19,13 @@ ADHD Miami Vice is a Windows x64 terminal prototype. It renders with VSync at th
 | Ctrl + V or Shift + Insert | Paste text |
 | Alt + V | Forward image paste to Claude Code on Windows or WSL. Claude handles the clipboard and shows an attachment chip. |
 | Right-click | Copy selection or paste |
+| Ctrl + Shift + Y or footer YouTube | Open or close the corner YouTube player |
+| Ctrl + Shift + S | Open or close the YouTube Shorts feed |
+| Ctrl + Shift + B | Open or close the agent browser pane |
+| Ctrl + Shift + N | Open or close the notes pad |
+| Ctrl + Shift + P | Play or pause music |
+| Ctrl + Shift + ] / [ | Next / previous song |
+| Ctrl + Shift + M | Turn beat sync on or off |
 
 ADHD gives its PowerShell session a two-line prompt with the folder, Git branch when detected, time and last command status. Launch with `--plain` to keep the normal PowerShell prompt. This leaves PowerShell profile files unchanged.
 
@@ -36,6 +43,44 @@ F9 moves the displayed cursor only. Keyboard input still goes to the shell. Leav
 
 Glow scales every light in the window: a neon blur behind the terminal text in each glyph's own color, edge flashes on Enter and clears, a soft underglow on the input line, the cursor bloom, sparks and the active tab. Set it to 0 % to turn all glow off.
 
+## YouTube player
+
+Ctrl + Shift + Y or the footer YouTube button opens a small player in the lower-right corner. If the clipboard holds a YouTube link, the video starts at once. Otherwise the player asks for a link. Video, Shorts, live and playlist links work, and so does a `t=` start time. The player uses the Microsoft Edge WebView2 Runtime, which Windows 11 includes. Click the terminal to give the keyboard back to the shell. Ctrl + Shift + Y closes the player even while it has the keyboard. The full-screen button fills the window. The player hides while the settings panel is open. Links that open a new window go to your default browser.
+
+In the player box, "or watch Shorts" (or Ctrl + Shift + S) opens a tall Shorts feed on the right. When a Short ends, the feed moves to the next one by itself. A `youtube.com/shorts/` link in the clipboard starts the feed at that Short.
+
+The terminal text reflows to the left of any open pane, so nothing hides under it. The right side holds one pane at a time: the player, the browser or the notes pad.
+
+## Notes pad
+
+Ctrl + Shift + N opens a markdown scratch pad on the right. Text saves by itself to `%LOCALAPPDATA%\ADHD\notes\notes.md` and is there next time. Ctrl + E switches between Edit (markdown source with highlighting) and View (rendered page).
+
+- Enter continues a bullet, numbered or task list. Enter on an empty item ends the list.
+- Tab and Shift + Tab indent and outdent list lines.
+- Ctrl + B and Ctrl + I make bold and italic. Ctrl + L turns a line into a task or ticks it.
+- In View, click a task box to tick it. Links open in your browser.
+
+Headings, nested lists, tasks, quotes, code, tables, links and rules all render.
+
+## Agent browser
+
+Ctrl + Shift + B, or an agent's `browser_open` call, opens a browser pane on the right. The strip above it shows AGENT, the page title and the address, and pulses while a page loads. You can watch the agent work live and click or type in the page yourself. Agent actions do not take the keyboard from the terminal. The browser keeps its own profile in `%LOCALAPPDATA%\ADHD\Browser`, so sign-ins stay for next time.
+
+## Music and beat sync
+
+The mini player at the right of the tab strip shows the song that Spotify, or any app in the Windows media controls, is playing. Click previous, play/pause or next. It needs no Spotify login. When nothing plays, its Spotify button opens the app.
+
+Beat sync listens to the sound your PC plays and finds the beats locally. On each beat the effects pulse: side light, ambient glow, a small nudge of the text and the beat dot in the player. Loud passages raise the glow. The shake and glow settings scale it. The note button in the mini player, Ctrl + Shift + M or `music sync_off` turns it off. F8 turns it off with the other effects.
+
+Shell commands in ADHD's PowerShell:
+
+| Command | Action |
+| --- | --- |
+| `play` | Play or pause |
+| `skip` / `prev` | Next / previous song |
+| `np` | Show the song, time and beat sync state |
+| `music <action>` | `status`, `toggle`, `play`, `pause`, `next`, `previous`, `sync_on`, `sync_off` |
+
 ## Agent control (MCP)
 
 `ADHD.exe --mcp` is a small MCP server on stdio. It lets an AI agent drive the tabs of a running ADHD window. Every shell that ADHD starts gets `ADHD_PIPE` (the window's control pipe) and `ADHD_TAB` (its own tab id). An agent started inside a tab therefore controls its own window. Outside ADHD, the server uses the first ADHD window it finds.
@@ -49,6 +94,13 @@ Glow scales every light in the window: a neon blur behind the terminal text in e
 | `rename_tab` | Changes a tab's label |
 | `send_text` | Types text into a tab. Newlines become Enter. |
 | `read_tab` | Returns the visible text of a tab, optionally only the last N lines |
+| `youtube` | Opens the corner player with a YouTube link, asks for a link when none is given, or closes the player with `close` |
+| `browser_open`, `browser_navigate`, `browser_back` | Open the browser pane and load pages |
+| `browser_read` | Page text and a list of links, buttons and fields |
+| `browser_click`, `browser_type`, `browser_press` | Act on the page like a user |
+| `browser_eval`, `browser_screenshot`, `browser_close` | Run JavaScript, take a picture, close the pane |
+| `notes_show`, `notes_read`, `notes_write` | Show the notes pad, read it, replace or append text |
+| `music` | Read the song, play, pause, skip, or turn beat sync on or off |
 | `notify` | Shows a banner in the window for 1 to 30 seconds |
 
 Register it with Claude Code:

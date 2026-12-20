@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <windows.h>
 #include <sddl.h>
 #include <atomic>
@@ -61,7 +61,7 @@ struct Control {
                         std::unique_lock guard(lock);
                         pending.push_back(&job);
                         SetEvent(event);
-                        done.wait_for(guard,std::chrono::seconds(10),[&]{return job.finished||stop.load();});
+                        done.wait_for(guard,std::chrono::seconds(60),[&]{return job.finished||stop.load();});
                         if(!job.finished){
                             std::erase(pending,&job);
                             job.reply=R"({"ok":false,"text":"ADHD did not answer in time."})";
@@ -121,6 +121,26 @@ inline bool call(const std::string& request,std::string& reply){
     return true;
 }
 
+// ADHD.exe --music <action>: the shell commands play, skip, prev and np.
+// ADHD is a GUI program, so the answer goes to a piped stdout.
+inline int music(std::wstring_view action){
+    while(!action.empty() && action.front()==L' ')action.remove_prefix(1);
+    std::string act;
+    for(wchar_t c:action)if(c!=L' ' && c<128)act+=char(towlower(c));
+    if(act.empty())act="status";
+    std::string raw,text;
+    Json result;
+    bool ok=false;
+    if(!call(Json::object().set("tool",Json::str("music")).set("args",Json::object().set("action",Json::str(act))).dump(),raw))
+        text="No ADHD window is running.";
+    else if(!Json::parse(raw,result))text="ADHD sent a reply that is not JSON.";
+    else{ok=result["ok"].flag();text=result["text"].text();}
+    text+="\n";
+    DWORD n;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),text.data(),DWORD(text.size()),&n,nullptr);
+    return ok?0:1;
+}
+
 inline const char* tools=R"json([
 {"name":"list_tabs","description":"List the tabs in the ADHD terminal window. Each entry has id, index, title, active, unread (printed output while in the background) and self (the tab this agent runs in).","inputSchema":{"type":"object","properties":{}}},
 {"name":"new_tab","description":"Open a new shell tab. Optionally run a command in it, start it in a folder and give it a title. Returns the new tab id.","inputSchema":{"type":"object","properties":{"title":{"type":"string","description":"Tab label"},"command":{"type":"string","description":"Command to type into the new shell and run"},"cwd":{"type":"string","description":"Absolute starting folder"},"focus":{"type":"boolean","description":"Switch to the new tab (default true)"}}}},
@@ -129,6 +149,21 @@ inline const char* tools=R"json([
 {"name":"rename_tab","description":"Change a tab's label.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"}},"required":["id","title"]}},
 {"name":"send_text","description":"Type text into a tab's shell as keyboard input. Newlines become Enter. Set enter to press Enter after the text.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"text":{"type":"string"},"enter":{"type":"boolean"}},"required":["id","text"]}},
 {"name":"read_tab","description":"Read the visible screen text of a tab.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"lines":{"type":"integer","description":"Only the last N non-empty lines"}},"required":["id"]}},
+{"name":"youtube","description":"Open the corner YouTube player in the ADHD window. Give a video, Shorts or playlist link to play it; give no url to show a box that asks for one. Pass shorts for a portrait Shorts feed that moves to the next Short by itself. Pass close to close the player.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"YouTube link or 11-character video id"},"shorts":{"type":"boolean","description":"Portrait Shorts feed with autoscroll"},"close":{"type":"boolean"}}}},
+{"name":"browser_open","description":"Open the agent browser pane on the right of the ADHD window, where the user watches it live. Optionally load a url. Returns the page title and address.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Address, host name or search words"}}}},
+{"name":"browser_navigate","description":"Load an address in the agent browser and wait for it. Bare words search the web.","inputSchema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}},
+{"name":"browser_read","description":"Read the visible text of the page, or of one element, and a list of its links, buttons and fields with selectors.","inputSchema":{"type":"object","properties":{"selector":{"type":"string","description":"CSS selector to read only part of the page"},"max_chars":{"type":"integer","description":"Default 20000"}}}},
+{"name":"browser_click","description":"Click an element by CSS selector or by its visible text, then wait for any page load.","inputSchema":{"type":"object","properties":{"selector":{"type":"string"},"text":{"type":"string","description":"Visible text of a link or button"}}}},
+{"name":"browser_type","description":"Type text into a field like a user. Replaces the field's text unless clear is false. Set submit to press Enter after.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"selector":{"type":"string","description":"Field to type into. Default: the focused element"},"clear":{"type":"boolean","description":"Default true"},"submit":{"type":"boolean"}},"required":["text"]}},
+{"name":"browser_press","description":"Press a key in the page: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home or End.","inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}},
+{"name":"browser_eval","description":"Run JavaScript in the page and return the result as text. Promises are awaited.","inputSchema":{"type":"object","properties":{"script":{"type":"string"}},"required":["script"]}},
+{"name":"browser_screenshot","description":"Take a picture of the visible page.","inputSchema":{"type":"object","properties":{}}},
+{"name":"browser_back","description":"Go back one page.","inputSchema":{"type":"object","properties":{}}},
+{"name":"browser_close","description":"Close the browser pane. Sign-ins are kept for next time.","inputSchema":{"type":"object","properties":{}}},
+{"name":"notes_show","description":"Open the notes pad beside the terminal so the user sees it, or close it with close. mode: edit or view (rendered markdown).","inputSchema":{"type":"object","properties":{"close":{"type":"boolean"},"mode":{"type":"string"}}}},
+{"name":"notes_read","description":"Read the user's notes pad (a persistent scratch file).","inputSchema":{"type":"object","properties":{}}},
+{"name":"notes_write","description":"Replace the notes pad text, or add to the end with append. An open pad shows the change at once.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"append":{"type":"boolean"}},"required":["text"]}},
+{"name":"music","description":"Control the music app the user is playing (Spotify first, else any app in the Windows media controls) and read what is playing. action: status, toggle, play, pause, next, previous, sync_on or sync_off. Sync makes the terminal effects follow the beat.","inputSchema":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}},
 {"name":"notify","description":"Show a message banner in the ADHD window for a few seconds.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"seconds":{"type":"number","description":"1 to 30, default 5"}},"required":["text"]}}
 ])json";
 
@@ -163,7 +198,7 @@ inline int serve(){
             reply(id,Json::object().set("protocolVersion",Json::str(version))
                 .set("capabilities",Json::object().set("tools",Json::object()))
                 .set("serverInfo",Json::object().set("name",Json::str("adhd")).set("version",Json::str("0.1.0")))
-                .set("instructions",Json::str("Controls the tabs of the ADHD terminal this agent may be running in. Call list_tabs first; the entry with self=true is your own tab, so do not type into it or close it.")));
+                .set("instructions",Json::str("Controls the tabs of the ADHD terminal this agent may be running in. Call list_tabs first; the entry with self=true is your own tab, so do not type into it or close it. The browser_* tools drive a browser pane the user watches live beside the terminal. notes_read and notes_write use the user's persistent notes pad.")));
         }else if(method=="ping")reply(id,Json::object());
         else if(method=="tools/list")reply(id,Json::object().set("tools",toolList));
         else if(method=="tools/call"){
@@ -177,9 +212,10 @@ inline int serve(){
             if(!call(request.dump(),raw))text="No ADHD window is running. Start ADHD.exe first.";
             else if(!Json::parse(raw,result))text="ADHD sent a reply that is not JSON.";
             else{ok=result["ok"].flag();text=result["text"].text();}
-            reply(id,Json::object()
-                .set("content",Json::array().push(Json::object().set("type",Json::str("text")).set("text",Json::str(text))))
-                .set("isError",Json::boolean(!ok)));
+            Json content=Json::array().push(Json::object().set("type",Json::str("text")).set("text",Json::str(text)));
+            if(ok && result.has("image"))
+                content.push(Json::object().set("type",Json::str("image")).set("data",result["image"]).set("mimeType",result["mime"]));
+            reply(id,Json::object().set("content",std::move(content)).set("isError",Json::boolean(!ok)));
         }else fail(id,-32601,"Method not found: "+method);
     };
     std::string buffer;

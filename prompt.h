@@ -1,7 +1,12 @@
 ﻿#pragma once
 // Runs after the Windows PowerShell profile, only in this process.
 // Use single quotes throughout to keep the -Command argument intact.
-inline constexpr wchar_t promptCommand[]=LR"ps( -NoExit -Command "function global:prompt {
+inline constexpr wchar_t promptCommand[]=LR"ps( -NoExit -Command "function global:music { (& $env:ADHD_EXE --music @args | Out-String).TrimEnd() }
+function global:play { music toggle }
+function global:skip { music next }
+function global:prev { music previous }
+function global:np { music status }
+function global:prompt {
     $ok = $?
     $esc = [char]27
     $reset = $esc + '[0m'

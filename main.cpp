@@ -4,6 +4,11 @@
 #include "prompt.h"
 #include "control.h"
 #include "splash.h"
+#include "youtube.h"
+#include "browser.h"
+#include "notes.h"
+#include "music.h"
+#include <functional>
 #include <chrono>
 #include <memory>
 
@@ -27,6 +32,13 @@ struct App : Reactive {
     Controls controls;
     Panel panel;
     Splash splash;
+    Player player;
+    Browser browser;
+    Notes notes;
+    Music music;
+    bool listening=false;     // music threads started (not in tests)
+    double beatAt=-10;        // last beat that moved the effects
+    RECT miniButtons[5]{};    // previous, play, next, sync, open Spotify
     bool intro=true;
     int hz=60;
     bool streamFrame=false,typingFrame=false,topFrame=false;
@@ -78,13 +90,238 @@ struct App : Reactive {
         ghostty_terminal_scroll_viewport(shell().term,{GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM});
         shell().send(bytes); refresh=true; rebuild=true;
     }
-    void paste(){
-        if(!OpenClipboard(hwnd))return;
+    std::wstring clipboard(){
+        if(!OpenClipboard(hwnd))return {};
         std::wstring data;
         if(auto mem=GetClipboardData(CF_UNICODETEXT)){
             if(auto p=(wchar_t*)GlobalLock(mem)){data=p; GlobalUnlock(mem);}
         }
         CloseClipboard();
+        return data;
+    }
+    // Ctrl+Shift+Y and the footer button: open the corner player with a
+    // YouTube link from the clipboard, or close it when it is open.
+    void video(){
+        if(player.open){player.hide();return;}
+        only(0);
+        std::wstring link=clipboard();
+        if(link.size()>2048 || link.find(L"youtu")==std::wstring::npos)link.clear();
+        player.show(hwnd,link,link.find(L"/shorts/")!=std::wstring::npos);
+        refresh=resizePending=true;
+    }
+    // Ctrl+Shift+S: portrait Shorts feed that moves to the next Short by itself.
+    // From the video player it switches over; in Shorts it closes.
+    void shortsFeed(){
+        if(player.open && player.shorts){player.hide();return;}
+        only(0);
+        std::wstring link=clipboard();
+        if(Player::shortId(link).empty())link.clear();
+        player.show(hwnd,link,true);
+        refresh=resizePending=true;
+    }
+    // The right side holds one pane at a time: 0 player, 1 browser, 2 notes.
+    // Opening one closes the others.
+    void only(int keep){
+        if(keep!=0 && player.open)player.hide();
+        if(keep!=1 && browser.open)browser.hide();
+        if(keep!=2 && notes.open)notes.hide();
+    }
+    void webBrowser(){
+        if(browser.open){browser.hide();SetFocus(hwnd);return;}
+        only(1);
+        browser.show(hwnd);
+        refresh=resizePending=true;
+    }
+    void notePad(){
+        if(notes.open){notes.hide();SetFocus(hwnd);return;}
+        only(2);
+        notes.show(hwnd);
+        refresh=resizePending=true;
+    }
+    // Height of the label strip drawn above the browser pane.
+    float strip()const{return 28*(pad/20.f);}
+    void placePlayer(){
+        float s=pad/20.f;
+        float room=float(height-foot-head)-24*s;
+        // The grid ends left of the pane, so the shell reflows its text
+        // beside it instead of under it.
+        if(browser.open||notes.open){
+            float w=browser.open?std::clamp(width*.46f,320*s,1100*s):std::clamp(width*.3f,260*s,560*s);
+            w=std::min(w,width-300*s);
+            float px=width-w-16*s,top=float(head)+12*s+(browser.open?strip():0);
+            RECT r{LONG(px),LONG(top),LONG(px+w),LONG(height-foot-12*s)};
+            dock=int(w+24*s);
+            if(browser.open)browser.place(r);else notes.place(r);
+            return;
+        }
+        float w=std::clamp(width*.34f,240*s,480*s),h=w*9/16;
+        if(player.shorts){h=room;w=std::min(h*9/16,width*.42f);h=w*16/9;}
+        if(h>room){h=std::max(60.f,room);w=h*(player.shorts?9.f/16:16.f/9);}
+        float px=width-w-16*s,py=height-foot-h-12*s;
+        dock=player.open?int(w+24*s):0;
+        player.place({LONG(px),LONG(py),LONG(px+w),LONG(py+h)},{0,0,LONG(width),LONG(height)});
+    }
+    // Runs the message loop until done() or the time runs out. Browser tools
+    // wait here for WebView2 callbacks, which arrive as window messages.
+    bool pumpUntil(const std::function<bool()>& done,double seconds){
+        double deadline=now()+seconds;
+        while(!done()){
+            if(now()>deadline)return false;
+            MsgWaitForMultipleObjectsEx(0,nullptr,15,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            MSG m;
+            while(PeekMessage(&m,nullptr,0,0,PM_REMOVE)){
+                if(m.message==WM_QUIT){PostQuitMessage(int(m.wParam));return false;}
+                TranslateMessage(&m);DispatchMessage(&m);
+            }
+        }
+        return true;
+    }
+    // Opens the browser pane if needed and waits until it can take commands.
+    bool ensureBrowser(std::wstring to={}){
+        if(!browser.open){only(1);browser.show(hwnd,to);layout();refresh=true;}
+        pumpUntil([&]{return browser.ready||!browser.open;},20);
+        return browser.ready;
+    }
+    // Waits for a navigation that an action may have started. With expect,
+    // waits longer for it to begin.
+    void settle(int before,double seconds=15,bool expect=false){
+        pumpUntil([&]{return browser.starts!=before;},expect?10:.5);
+        pumpUntil([&]{return !browser.loading;},seconds);
+    }
+    std::string pageInfo(){
+        std::string info=utf8(browser.title)+"\n"+utf8(browser.url);
+        if(!browser.lastOk)info+="\nThe page did not load.";
+        return info;
+    }
+    // Runs JavaScript in the page through DevTools. Promises are awaited.
+    std::pair<bool,std::string> evaluate(const std::string& js,double seconds=20){
+        auto r=browser.devtools(L"Runtime.evaluate",Json::object().set("expression",Json::str(js))
+            .set("awaitPromise",Json::boolean(true)).set("returnByValue",Json::boolean(true))
+            .set("userGesture",Json::boolean(true)).set("replMode",Json::boolean(true)).dump());
+        if(!pumpUntil([&]{return r->done;},seconds))return {false,"The page did not answer in time."};
+        if(FAILED(r->hr))return {false,std::format("The DevTools call failed (0x{:08X}).",unsigned(r->hr))};
+        Json j;
+        if(!Json::parse(r->json,j))return {false,"The DevTools reply is not JSON."};
+        if(j.has("exceptionDetails")){
+            const Json& e=j["exceptionDetails"];
+            return {false,e["exception"]["description"].text(e["text"].text("The script threw an error."))};
+        }
+        const Json& v=j["result"]["value"];
+        if(j["result"]["type"].text()=="undefined")return {true,"undefined"};
+        return {true,v.type==Json::String?v.s:v.dump()};
+    }
+    bool devtools(const wchar_t* method,const Json& params,std::string* out=nullptr){
+        auto r=browser.devtools(method,params.dump());
+        if(!pumpUntil([&]{return r->done;},20) || FAILED(r->hr))return false;
+        if(out)*out=r->json;
+        return true;
+    }
+    bool pressKey(const std::string& key){
+        struct K{const char* name;int vk;const char* code;const char* text;};
+        static constexpr K table[]{{"Enter",13,"Enter","\r"},{"Tab",9,"Tab",""},{"Escape",27,"Escape",""},
+            {"Backspace",8,"Backspace",""},{"Delete",46,"Delete",""},{"ArrowUp",38,"ArrowUp",""},
+            {"ArrowDown",40,"ArrowDown",""},{"ArrowLeft",37,"ArrowLeft",""},{"ArrowRight",39,"ArrowRight",""},
+            {"PageUp",33,"PageUp",""},{"PageDown",34,"PageDown",""},{"Home",36,"Home",""},{"End",35,"End",""},
+            {"Space",32,"Space"," "}};
+        for(auto& k:table){
+            if(_stricmp(k.name,key.c_str()))continue;
+            std::string name=k.vk==32?" ":k.name;
+            for(bool down:{true,false}){
+                Json e=Json::object().set("type",Json::str(down?"keyDown":"keyUp")).set("key",Json::str(name))
+                    .set("code",Json::str(k.code)).set("windowsVirtualKeyCode",Json::num(k.vk));
+                if(down && *k.text)e.set("text",Json::str(k.text));
+                if(!devtools(L"Input.dispatchKeyEvent",e))return false;
+            }
+            return true;
+        }
+        return false;
+    }
+    void beatSync(){
+        set(Settings::BeatSync,!prefs.values[Settings::BeatSync]);
+        double t=now();
+        toast={prefs.values[Settings::BeatSync]?L"Beat sync on. The effects follow the music.":L"Beat sync off.",t,t+2.5};
+    }
+    // Mini player buttons in the tab strip. Returns true when one was hit.
+    bool miniClick(int px,int py){
+        for(int i=0;i<5;i++){
+            if(!PtInRect(&miniButtons[i],{px,py}))continue;
+            if(i==0)music.send(Music::Previous);
+            if(i==1)music.send(Music::Toggle);
+            if(i==2)music.send(Music::Next);
+            if(i==3)beatSync();
+            if(i==4)ShellExecuteW(nullptr,L"open",L"spotify:",nullptr,nullptr,SW_SHOWNORMAL);
+            refresh=true;
+            return true;
+        }
+        return false;
+    }
+    bool miniHit(int px,int py){
+        for(auto& r:miniButtons)if(PtInRect(&r,{px,py}))return true;
+        return false;
+    }
+    static std::wstring clockText(double sec){
+        int v=int(std::max(0.0,sec));
+        return std::format(L"{}:{:02}",v/60,v%60);
+    }
+    // Room the mini player takes at the right of the tab strip.
+    float miniWidth()const{
+        float s=pad/20.f,W=std::min(380*s,width*.42f);
+        return listening && W>=200*s?W+8*s:0;
+    }
+    // Mini player at the right of the tab strip, drawn after the tabs.
+    void drawMini(double t){
+        for(auto& r:miniButtons)r={};
+        if(!miniWidth())return;
+        auto m=music.snapshot();
+        float s=pad/20.f,h=float(head),W=miniWidth()-8*s;
+        float x0=width-W-8*s,y0=4*s,y1=h-4*s,cy=(y0+y1)*.5f;
+        unsigned accent=accents[scene];
+        brush->SetColor(ColorF(0x1a1433u));
+        dc->FillRoundedRectangle(RoundedRect(RectF(x0,y0,x0+W,y1),7*s,7*s),brush.Get());
+        bool sync=prefs.values[Settings::BeatSync]!=0;
+        POINT mouse;GetCursorPos(&mouse);ScreenToClient(hwnd,&mouse);
+        auto button=[&](int i,float x,float w,std::wstring_view icon,unsigned color){
+            RECT r{LONG(x),LONG(y0),LONG(x+w),LONG(y1)};
+            if(PtInRect(&r,mouse)){
+                brush->SetColor(ColorF(0x31244fu));
+                dc->FillRoundedRectangle(RoundedRect(RectF(x,y0+2*s,x+w,y1-2*s),6*s,6*s),brush.Get());
+            }
+            text(icon,x,y0,w,y1-y0,color,5);
+            miniButtons[i]=r;
+        };
+        // Beat light: a dot that flashes on each beat.
+        float pulse=sync&&m.playing?beat:0;
+        if(pulse>.05f)bloom(x0+13*s,cy,9*s,9*s,pulse*.8f);
+        dot(x0+13*s,cy,(2.6f+2.2f*pulse)*s,m.playing?accent:0x5d4f7d,.6f+.4f*pulse);
+        if(!m.available){
+            text(L"No music playing",x0+26*s,y0,W-120*s,y1-y0,0x8f82ad,5);
+            button(4,x0+W-92*s,84*s,L"\uf1bc  Spotify",0x1ed760);
+            return;
+        }
+        float bx=x0+24*s,bw=22*s;
+        button(0,bx,bw,L"\uf048",0xd8ccf5);
+        button(1,bx+bw,bw,m.playing?L"\uf04c":L"\uf04b",0xffffff);
+        button(2,bx+2*bw,bw,L"\uf051",0xd8ccf5);
+        button(3,x0+W-28*s,24*s,L"\uf001",sync?accent:0x5d4f7d);
+        float tx=bx+3*bw+8*s,tw=x0+W-34*s-tx;
+        std::wstring line=m.title.empty()?m.app:m.title;
+        if(!m.artist.empty())line+=L"  ·  "+m.artist;
+        dc->PushAxisAlignedClip(RectF(tx,y0,tx+tw,y1),D2D1_ANTIALIAS_MODE_ALIASED);
+        // Long titles scroll slowly.
+        float room=tw,need=line.size()*6.6f*s;
+        float shift=need>room?float(std::fmod(t*22*s,need+40*s)):0;
+        text(line,tx-shift,y0-3*s,need+tw,y1-y0,0xf2ecff,5);
+        if(shift>0)text(line,tx-shift+need+40*s,y0-3*s,need+tw,y1-y0,0xf2ecff,5);
+        dc->PopAxisAlignedClip();
+        if(m.duration>1){
+            double pos=std::min(m.duration,m.position+(m.playing?now()-m.stamp:0));
+            float frac=float(pos/m.duration);
+            rect(tx,y1-7*s,tw,1.5f*s,0x37254f);
+            rect(tx,y1-7*s,tw*frac,1.5f*s,accent);
+        }
+    }
+    void paste(){
+        std::wstring data=clipboard();
         if(data.empty())return;
         std::string out;
         for(char c:utf8(data)){
@@ -252,6 +489,160 @@ struct App : Reactive {
                 refresh=true;
                 return answer(true,"Shown.");
             }
+            if(tool=="youtube"){
+                if(args["close"].flag()){
+                    if(player.open)player.hide();
+                    return answer(true,"Closed.");
+                }
+                std::wstring link=wide(args["url"].text());
+                if(!link.empty() && link.find(L"youtu")==std::wstring::npos && link.size()!=11)
+                    return answer(false,"url is not a YouTube link.");
+                bool feed=args["shorts"].flag() || !Player::shortId(link).empty();
+                only(0);
+                player.show(hwnd,link,feed);
+                refresh=resizePending=true;
+                return answer(true,feed?"Playing Shorts. The feed moves to the next Short by itself.":link.empty()?"Opened. The player asks for a link.":"Playing.");
+            }
+            if(tool=="music"){
+                std::string act=args["action"].text("status");
+                if(!listening)return answer(false,"Music is off in test modes.");
+                if(act=="sync_on"||act=="sync_off"){
+                    set(Settings::BeatSync,act=="sync_on");
+                    return answer(true,act=="sync_on"?"Beat sync on.":"Beat sync off.");
+                }
+                std::pair<const char*,Music::Command> acts[]{{"toggle",Music::Toggle},{"play",Music::Play},{"pause",Music::Pause},
+                    {"next",Music::Next},{"skip",Music::Next},{"previous",Music::Previous},{"prev",Music::Previous}};
+                bool sent=false;
+                for(auto& [name,c]:acts)if(act==name){music.send(c);sent=true;}
+                if(!sent && act!="status")return answer(false,"Unknown action "+act+". Use status, toggle, play, pause, next, previous, sync_on or sync_off.");
+                // Let the app report the change before answering.
+                if(sent)pumpUntil([]{return false;},.9);
+                auto m=music.snapshot();
+                if(!m.available)return answer(sent?false:true,"No music app is playing. Open Spotify and start a song.");
+                double pos=std::min(m.duration,m.position+(m.playing?now()-m.stamp:0));
+                std::string out=std::format("{} {}{}{}",m.playing?"Playing":"Paused",utf8(m.title),
+                    m.artist.empty()?"":" - "+utf8(m.artist),
+                    m.duration>1?utf8(L"  ["+clockText(pos)+L" / "+clockText(m.duration)+L"]"):"");
+                out+=prefs.values[Settings::BeatSync]?"\nBeat sync on.":"\nBeat sync off.";
+                return answer(true,out);
+            }
+            if(tool=="notes_show"){
+                bool want=!args["close"].flag();
+                if(want!=notes.open)notePad();
+                if(want && args.has("mode"))notes.setMode(args["mode"].text()=="view");
+                return answer(true,want?"The notes pad is open.":"The notes pad is closed.");
+            }
+            if(tool=="notes_read")return answer(true,Notes::load());
+            if(tool=="notes_write"){
+                std::string text=args["text"].text();
+                if(args["append"].flag()){
+                    std::string old=Notes::load();
+                    if(!old.empty() && old.back()!='\n')old+="\n";
+                    text=old+text;
+                }
+                if(!Notes::save(text))return answer(false,"The notes could not be saved.");
+                notes.reload();
+                return answer(true,std::format("Saved {} bytes to {}.",text.size(),utf8(Notes::file().wstring())));
+            }
+            if(tool.starts_with("browser_")){
+                // Agent actions must not take the keyboard from the user.
+                struct Keep{HWND had,main;~Keep(){if(had==main && GetFocus()!=main)SetFocus(main);}} keep{GetFocus(),hwnd};
+                if(tool=="browser_close"){if(browser.open)browser.hide();return answer(true,"Closed.");}
+                std::wstring to=wide(args["url"].text());
+                bool fresh=!browser.open;
+                if(tool=="browser_navigate" && to.empty())return answer(false,"url is empty.");
+                int before=browser.starts;
+                if(!ensureBrowser(tool=="browser_open"||tool=="browser_navigate"?to:std::wstring{}))
+                    return answer(false,"The browser pane could not start.");
+                if(tool=="browser_open"||tool=="browser_navigate"){
+                    if(!fresh && !to.empty())browser.view->Navigate(Browser::address(to).c_str());
+                    settle(before,30,fresh||!to.empty());
+                    return answer(true,pageInfo());
+                }
+                if(fresh)settle(before,30,true);
+                before=browser.starts;
+                if(tool=="browser_back"){browser.view->GoBack();settle(before);return answer(true,pageInfo());}
+                if(tool=="browser_read"){
+                    double limit=std::clamp(args["max_chars"].number(20000),500.,200000.);
+                    auto [ok,out]=evaluate(std::format(R"js((()=>{{
+const sel={},max={};
+const root=sel?document.querySelector(sel):document.body;
+if(!root)return 'No element matches '+sel+'.';
+const seen=new Set(),items=[];
+for(const e of root.querySelectorAll('a[href],button,input,textarea,select,[role=button],[role=link],[role=tab],[contenteditable=true]')){{
+  if(items.length>=80)break;
+  const r=e.getBoundingClientRect();if(!r.width||!r.height)continue;
+  const label=(e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||e.name||'').trim().replace(/\s+/g,' ').slice(0,80);
+  const tag=e.tagName.toLowerCase(),kind=tag==='input'?'input['+(e.type||'text')+']':tag;
+  const id=e.id?'#'+CSS.escape(e.id):e.name?tag+'[name="'+e.name+'"]':'';
+  const line=kind+(id?' '+id:'')+(label?' "'+label+'"':'');
+  if(!seen.has(line)){{seen.add(line);items.push(line);}}
+}}
+const text=(root.innerText||'').replace(/\n{{3,}}/g,'\n\n');
+return document.title+'\n'+location.href+'\n\n'+text.slice(0,max)+(text.length>max?'\n[cut at '+max+' characters]':'')+'\n\nInteractive elements:\n'+items.join('\n');
+}})())js",Json::str(args["selector"].text()).dump(),int(limit)));
+                    return answer(ok,out);
+                }
+                if(tool=="browser_click"){
+                    std::string sel=args["selector"].text(),txt=args["text"].text();
+                    if(sel.empty() && txt.empty())return answer(false,"Give selector or text.");
+                    auto [ok,out]=evaluate(std::format(R"js((()=>{{
+const sel={},want={}.trim().toLowerCase();
+const name=e=>(e.innerText||e.value||e.getAttribute('aria-label')||e.title||'').trim().replace(/\s+/g,' ');
+let el=null;
+if(sel)el=document.querySelector(sel);
+else{{
+  const all=[...document.querySelectorAll('a,button,input[type=submit],input[type=button],input[type=checkbox],input[type=radio],[role=button],[role=link],[role=tab],[role=menuitem],[role=option],summary,label')]
+    .filter(e=>{{const r=e.getBoundingClientRect();return r.width&&r.height;}});
+  el=all.find(e=>name(e).toLowerCase()===want)||all.find(e=>name(e).toLowerCase().includes(want));
+}}
+if(!el)throw new Error('Nothing to click matches '+(sel||JSON.stringify(want))+'. Call browser_read to see the elements.');
+el.scrollIntoView({{block:'center'}});
+el.focus&&el.focus();
+el.click();
+return 'Clicked '+el.tagName.toLowerCase()+' "'+name(el).slice(0,100)+'"';
+}})())js",Json::str(sel).dump(),Json::str(txt).dump()));
+                    if(!ok)return answer(false,out);
+                    settle(before);
+                    return answer(true,out+"\n"+pageInfo());
+                }
+                if(tool=="browser_type"){
+                    std::string sel=args["selector"].text();
+                    auto [ok,out]=evaluate(std::format(R"js((()=>{{
+const sel={};
+const el=sel?document.querySelector(sel):document.activeElement;
+if(!el||el===document.body)throw new Error(sel?'No element matches '+sel+'.':'Nothing has focus. Pass a selector.');
+el.scrollIntoView({{block:'center'}});el.focus();
+if({}&&'value' in el&&el.select)el.select();
+return el.tagName.toLowerCase();
+}})())js",Json::str(sel).dump(),args["clear"].flag(true)?"true":"false"));
+                    if(!ok)return answer(false,out);
+                    if(!devtools(L"Input.insertText",Json::object().set("text",args["text"])))return answer(false,"Typing failed.");
+                    if(args["submit"].flag()){pressKey("Enter");settle(before);}
+                    return answer(true,"Typed into "+out+".\n"+pageInfo());
+                }
+                if(tool=="browser_press"){
+                    std::string key=args["key"].text();
+                    if(!pressKey(key))return answer(false,"Unknown key "+key+". Use Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home or End.");
+                    settle(before,5);
+                    return answer(true,"Pressed "+key+".\n"+pageInfo());
+                }
+                if(tool=="browser_eval"){
+                    auto [ok,out]=evaluate(args["script"].text());
+                    settle(before,5);
+                    return answer(ok,out);
+                }
+                if(tool=="browser_screenshot"){
+                    std::string shotJson;
+                    if(!devtools(L"Page.captureScreenshot",Json::object().set("format",Json::str("jpeg")).set("quality",Json::num(70)),&shotJson))
+                        return answer(false,"The screenshot failed.");
+                    Json shot;
+                    if(!Json::parse(shotJson,shot) || shot["data"].text().empty())return answer(false,"The screenshot failed.");
+                    return Json::object().set("ok",Json::boolean(true)).set("text",Json::str(pageInfo()))
+                        .set("image",shot["data"]).set("mime",Json::str("image/jpeg")).dump();
+                }
+                return answer(false,"Unknown tool "+tool+".");
+            }
             int i=-1,id=int(args["id"].number(-1));
             for(int k=0;k<int(tabs.size());k++)if(tabs[k]->id==id)i=k;
             if(tool!="close_tab" && tool!="select_tab" && tool!="rename_tab" && tool!="send_text" && tool!="read_tab")
@@ -346,6 +737,14 @@ struct App : Reactive {
             return true;
         }
         if(ctrl && shift && k=='C'){copy();return true;}
+        if(k==Controls::VideoKey || (ctrl && shift && k=='Y')){video();return true;}
+        if(ctrl && shift && k=='S'){shortsFeed();return true;}
+        if(ctrl && shift && k=='B'){webBrowser();return true;}
+        if(ctrl && shift && k=='N'){notePad();return true;}
+        if(ctrl && shift && k=='P'){music.send(Music::Toggle);return true;}
+        if(ctrl && shift && k==VK_OEM_6){music.send(Music::Next);return true;}
+        if(ctrl && shift && k==VK_OEM_4){music.send(Music::Previous);return true;}
+        if(ctrl && shift && k=='M'){beatSync();return true;}
         if((ctrl && k=='V')||(shift && k==VK_INSERT)){paste();return true;}
         if(ctrl && (k==VK_OEM_PLUS||k==VK_OEM_MINUS||k=='0')){
             points=k=='0'?18:std::clamp(points+(k==VK_OEM_PLUS?2:-2),10,40);
@@ -401,12 +800,14 @@ struct App : Reactive {
                 if(LOWORD(l)==HTCLIENT){
                     POINT pt;GetCursorPos(&pt);ScreenToClient(w,&pt);
                     int inPanel=a->panel.open?a->panel.hit(float(pt.x),float(pt.y)):Panel::Outside;
-                    auto shape=a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||inPanel>=0?IDC_HAND:
+                    auto shape=a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||a->miniHit(pt.x,pt.y)||inPanel>=0?IDC_HAND:
                         inPanel==Panel::Empty||pt.y>=a->height-a->foot||pt.y<a->head?IDC_ARROW:IDC_IBEAM;
                     SetCursor(LoadCursor(nullptr,shape));return TRUE;
                 }
                 break;
             case WM_LBUTTONDOWN:{
+                SetFocus(w);
+                if(a->miniClick(short(LOWORD(l)),short(HIWORD(l))))return 0;
                 auto tab=a->controls.hitTab(short(LOWORD(l)),short(HIWORD(l)));
                 if(tab.kind==Controls::TabSelect){if(tab.index!=a->active)a->select(tab.index);a->panel.open=false;return 0;}
                 if(tab.kind==Controls::TabClose){if(!a->closeTab(tab.index))PostQuitMessage(0);return 0;}
@@ -445,6 +846,7 @@ struct App : Reactive {
     void layout(){
         atlas.Reset();
         resize(hwnd,points);
+        placePlayer();
         for(auto& tab:tabs){
             check(ResizePseudoConsole(tab->console,grid()));
             vt(ghostty_terminal_resize(tab->term,grid().X,grid().Y,cw,ch));
@@ -490,6 +892,17 @@ struct App : Reactive {
         float bottom=float(pad+grid().Y*ch);
         float phase=float(t-started);
         unsigned accent=accents[scene];
+        if(listening){
+            bool sync=fx && prefs.values[Settings::BeatSync];
+            double lastSfx=*std::max_element(std::begin(sound.last),std::end(sound.last));
+            for(double b:music.takeBeats()){
+                // Our own typing sounds also reach the speakers. Ignore those.
+                if(sync && b-lastSfx>.12)beatAt=b;
+            }
+            {std::lock_guard g(music.lock);musicLevel=sync?music.level:0;}
+            beat=sync?float(std::exp(-(t-beatAt)*7)):0;
+            if(beat<.01f)beat=0;
+        }
         shake(t,fx);
         dc->PushAxisAlignedClip(RectF(0,float(head),width,height-foot),D2D1_ANTIALIAS_MODE_ALIASED);
         dc->SetTransform(camera);
@@ -558,13 +971,43 @@ struct App : Reactive {
         dc->SetTransform(Matrix3x2F::Identity());
         dc->PopAxisAlignedClip();
         if(bar.total>bar.len && bar.offset+bar.len<bar.total){
-            rect(width-6,head+pad+(bottom-pad)*bar.offset/bar.total,3,
+            rect(width-dock-6,head+pad+(bottom-pad)*bar.offset/bar.total,3,
                  std::max(8.f,(bottom-pad)*bar.len/bar.total),accent,.65f);
         }
         std::vector<std::wstring> labels;
         for(auto& tab:tabs)labels.push_back(tab->name);
-        controls.drawTabs(*this,hwnd,labels,active,unread);
-        controls.draw(*this,hwnd,title,fx,demo,panel.open,fps,hz,float(dt));
+        controls.drawTabs(*this,hwnd,labels,active,unread,miniWidth());
+        drawMini(t);
+        player.visible(!panel.open);
+        browser.visible(!panel.open);
+        notes.visible(!panel.open);
+        // Neon frame around a docked pane, scaled by the Glow setting.
+        auto frame=[&](RECT b,float extra){
+            float s=pad/20.f,glow=prefs.factor(Settings::Glow),top=b.top-extra;
+            for(int i=3;i>0 && fx;i--){
+                brush->SetColor(ColorF(accent,.09f*glow*(4-i)));
+                float o=i*3*s;
+                dc->DrawRoundedRectangle(RoundedRect(RectF(b.left-o,top-o,b.right+o,b.bottom+o),8*s+o,8*s+o),brush.Get(),3*s);
+            }
+            brush->SetColor(ColorF(accent,.9f));
+            dc->DrawRoundedRectangle(RoundedRect(RectF(b.left-1.5f*s,top-1.5f*s,b.right+1.5f*s,b.bottom+1.5f*s),6*s,6*s),brush.Get(),1.5f*s);
+        };
+        if(player.framed())frame(player.corner,0);
+        if(notes.shown)frame(notes.bounds,0);
+        if(browser.shown){
+            auto& b=browser.bounds;
+            float s=pad/20.f,top=b.top-strip();
+            frame(b,strip());
+            rect(float(b.left),top,float(b.right-b.left),strip(),0x19132f);
+            float pulse=browser.loading?.5f+.5f*std::sin(float(t)*9):1;
+            dot(b.left+12*s,top+strip()*.5f,3.5f*s,browser.loading?0xff5bad:0x52f6ec,pulse);
+            text(L"AGENT",b.left+22*s,top,52*s,strip(),accent,4);
+            std::wstring where=browser.title.empty()?browser.url:browser.title+L"  ·  "+browser.url;
+            dc->PushAxisAlignedClip(RectF(b.left+70*s,top,b.right-8*s,top+strip()),D2D1_ANTIALIAS_MODE_ALIASED);
+            text(where,b.left+70*s,top,float(b.right-b.left),strip(),0xb0a2cc,5);
+            dc->PopAxisAlignedClip();
+        }
+        controls.draw(*this,hwnd,title,fx,demo,panel.open,fps,hz,float(dt),player.open);
         panel.draw(*this,hwnd,fx,hz);
         drawToast(t);
         if(intro)splash.draw(*this,t-firstFrame);
@@ -584,7 +1027,7 @@ struct App : Reactive {
         scroll*=std::exp(-float(dt)*35);
         bool settling=scroll!=0 && std::abs(scroll)<.2f;
         if(settling)scroll=0;
-        refresh=fx||cursorMoving||demo||scroll!=0||settling||panel.drag>=0||t<toast.until||(intro && Splash::active(t-firstFrame));
+        refresh=fx||cursorMoving||demo||scroll!=0||settling||panel.drag>=0||t<toast.until||(intro && Splash::active(t-firstFrame))||browser.loading||(listening && music.snapshot().playing);
     }
 
 
@@ -639,9 +1082,37 @@ struct App : Reactive {
         auto pipe=std::format(L"\\\\.\\pipe\\ADHD-{}",GetCurrentProcessId());
         win(SetEnvironmentVariableW(L"ADHD_PIPE",pipe.c_str()));
         control.start(pipe);
+        {
+            wchar_t self[MAX_PATH]{};
+            GetModuleFileNameW(nullptr,self,MAX_PATH);
+            win(SetEnvironmentVariableW(L"ADHD_EXE",self));
+        }
+        listening=!smoke && !benchmark && !testCodex && !testTabs;
+        if(listening)music.start();
         newTab();
         switching=false;
         SetWindowLongPtr(hwnd,GWLP_USERDATA,(LONG_PTR)this);
+        // Pane hotkeys work while a pane has the keyboard. Closing a pane
+        // hands the keyboard back to the shell.
+        auto hotkey=[this](UINT k){
+            switch(k){
+                case 'Y':video();break;
+                case 'S':shortsFeed();break;
+                case 'B':webBrowser();break;
+                case 'N':notePad();break;
+                case 'T':newTab();break;
+                default:return false;
+            }
+            if(!player.open && !browser.open && !notes.open)SetFocus(hwnd);
+            return true;
+        };
+        player.onHotkey=browser.onHotkey=notes.onHotkey=hotkey;
+        player.onShorts=[this]{shortsFeed();SetFocus(hwnd);};
+        player.onChange=[this]{refresh=true;if(!player.open && dock)resizePending=true;};
+        browser.onChange=[this]{refresh=true;if(!browser.open && dock)resizePending=true;};
+        notes.onChange=[this]{refresh=true;if(!notes.open && dock)resizePending=true;};
+        browser.onError=notes.onError=player.onError;
+        player.onError=[this](std::wstring text){double t=now();toast={std::move(text),t,t+6};refresh=true;};
         if(!smoke && !testCodex && !testTabs && args!=L"--test-fx")ShowWindow(hwnd,benchmark?SW_SHOWNOACTIVATE:SW_SHOW);
         HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
         if(!timer)timer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
@@ -655,12 +1126,12 @@ struct App : Reactive {
             while(PeekMessage(&m,nullptr,0,0,PM_REMOVE)){
                 if(m.message==WM_QUIT)return 0;
                 // Let the foreground CLI read its own image clipboard via Meta-v.
-                if(m.message==WM_SYSKEYDOWN && m.wParam=='V' && (m.lParam&(1L<<29))
+                if(m.hwnd==hwnd && m.message==WM_SYSKEYDOWN && m.wParam=='V' && (m.lParam&(1L<<29))
                    && !pressed(VK_CONTROL) && !pressed(VK_SHIFT)){
                     if(!(m.lParam&(1L<<30)))input("\033v",Paste);
                     continue;
                 }
-                if(m.message==WM_KEYDOWN && key(m.wParam)) continue;
+                if(m.hwnd==hwnd && m.message==WM_KEYDOWN && key(m.wParam)) continue;
                 TranslateMessage(&m);
                 DispatchMessage(&m);
             }
@@ -771,6 +1242,7 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR args,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     if(std::wstring_view(args).starts_with(L"--mcp"))return mcp::serve();
+    if(std::wstring_view(args).starts_with(L"--music"))return mcp::music(args+7);
     try {App app;return app.run(h,args);}
     catch(const std::exception& e){
         if(std::wstring_view(args)==L"--smoke")std::ofstream("smoke.txt")<<e.what();

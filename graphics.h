@@ -50,6 +50,7 @@ struct Graphics {
         family=name;
     }
     int width{},height{},cw=10,ch=22,pad=16,foot=34,head=0; // head: tab strip on top
+    int dock=0; // pixels kept free on the right, beside the grid, for the video player
     bool software=false;
     // Signals when the swap chain can take another frame: one per vblank.
     HANDLE frameWait=nullptr;
@@ -64,7 +65,7 @@ struct Graphics {
         return 60;
     }
     COORD grid() const {
-        return {short(std::max(2,(width-2*pad)/cw)), short(std::max(1,(height-head-pad-foot)/ch))};
+        return {short(std::max(2,(width-2*pad-dock)/cw)), short(std::max(1,(height-head-pad-foot)/ch))};
     }
     void init(HWND hwnd) {
         auto create=[&](D3D_DRIVER_TYPE type){

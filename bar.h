@@ -7,8 +7,9 @@ struct Controls {
     double elapsed=0,beatTime=0;
     // Settings comes first so it stays visible in narrow windows.
     static constexpr int SettingsKey=0x10000;
-    static constexpr int codes[6]={SettingsKey,VK_F6,VK_F7,VK_F8,VK_F9,VK_F10};
-    RECT buttons[6]{};
+    static constexpr int VideoKey=0x10001;
+    static constexpr int codes[7]={SettingsKey,VK_F6,VK_F7,VK_F8,VK_F9,VK_F10,VideoKey};
+    RECT buttons[7]{};
     // Tab strip across the top of the window. Its height is g.head.
     enum TabKind { TabNone, TabSelect, TabClose, TabNew };
     struct TabHit {int kind=TabNone,index=-1;};
@@ -20,7 +21,7 @@ struct Controls {
         if(PtInRect(&plusRect,{x,y}))return {TabNew,-1};
         return {};
     }
-    void drawTabs(Reactive& g,HWND hwnd,const std::vector<std::wstring>& names,int active,const std::vector<bool>& unread){
+    void drawTabs(Reactive& g,HWND hwnd,const std::vector<std::wstring>& names,int active,const std::vector<bool>& unread,float reserve=0){
         int count=int(names.size());
         float s=g.pad/20.f,top=0,h=float(g.head),w=float(g.width);
         unsigned accent=g.accents[g.scene];
@@ -32,7 +33,7 @@ struct Controls {
         tabRects.assign(count,{});
         closeRects.assign(count,{});
         plusRect={};
-        float x=10*s,limit=w-46*s;
+        float x=10*s,limit=w-46*s-reserve;
         float tw=std::clamp((limit-x)/std::max(1,count)-4*s,84*s,200*s);
         float y0=top+4*s,y1=top+h-4*s,cy=(y0+y1)*.5f;
         for(int i=0;i<count && x+tw<=limit;i++){
@@ -66,10 +67,10 @@ struct Controls {
         plusRect={LONG(x),LONG(y0),LONG(x+28*s),LONG(y1)};
     }
     int hit(int x,int y){
-        for(int i=0;i<6;i++)if(PtInRect(&buttons[i],{x,y}))return codes[i];
+        for(int i=0;i<7;i++)if(PtInRect(&buttons[i],{x,y}))return codes[i];
         return 0;
     }
-    void draw(Reactive& g,HWND hwnd,const std::wstring& title,bool fx,bool demo,bool panel,double fps,int hz,float dt){
+    void draw(Reactive& g,HWND hwnd,const std::wstring& title,bool fx,bool demo,bool panel,double fps,int hz,float dt,bool video=false){
         float s=g.pad/20.f,top=float(g.height-g.foot),w=float(g.width),h=float(g.foot);
         float mid=top+h*.5f;
         unsigned aqua=0x52f6ec,pink=0xff5bad;
@@ -90,13 +91,14 @@ struct Controls {
         POINT mouse;GetCursorPos(&mouse);ScreenToClient(hwnd,&mouse);
         int hover=hit(mouse.x,mouse.y);
         for(auto& r:buttons)r={};
-        const wchar_t* labels[]={L"Settings",g.levels[g.intensity],g.names[g.scene],fx?L"FX on":L"FX off",demo?L"Stop":L"Demo",g.sound.available()?(g.sound.enabled?L"SFX on":L"Muted"):L"No SFX"};
-        for(int i=0;i<6 && x+103*s<edge;i++){
+        const wchar_t* labels[]={L"Settings",g.levels[g.intensity],g.names[g.scene],fx?L"FX on":L"FX off",demo?L"Stop":L"Demo",g.sound.available()?(g.sound.enabled?L"SFX on":L"Muted"):L"No SFX",video?L"Close":L"YouTube"};
+        const wchar_t* icons[]={L"\uf013",L"F6",L"F7",L"F8",L"F9",L"F10",L"\uf16a"};
+        for(int i=0;i<7 && x+103*s<edge;i++){
             unsigned tint=i%2?pink:aqua;
             auto b=RoundedRect(RectF(x,mid-16*s,x+96*s,mid+16*s),8*s,8*s);
-            g.brush->SetColor(ColorF(hover==codes[i]||(i==0&&panel)?0x483462u:0x2b2045u));
+            g.brush->SetColor(ColorF(hover==codes[i]||(i==0&&panel)||(i==6&&video)?0x483462u:0x2b2045u));
             g.dc->FillRoundedRectangle(b,g.brush.Get());
-            g.text(i?std::format(L"F{}",5+i):std::wstring(L"\uf013"),x+11*s,mid-16*s,24*s,32*s,tint,5);
+            g.text(icons[i],x+11*s,mid-16*s,24*s,32*s,tint,5);
             g.text(labels[i],x+39*s,mid-16*s,57*s,32*s,0xece5ff,4);
             buttons[i]={LONG(x),LONG(mid-16*s),LONG(x+96*s),LONG(mid+16*s)};
             x+=104*s;

@@ -126,6 +126,13 @@ struct App : Reactive {
         if(keep!=1 && browser.open)browser.hide();
         if(keep!=2 && notes.open)notes.hide();
     }
+    void signIn(){
+        only(1);
+        browser.show(hwnd,L"https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F");
+        refresh=resizePending=true;
+        double t=now();
+        toast={L"Sign in to YouTube in the browser pane. The player and Shorts use the same sign-in.",t,t+6};
+    }
     void webBrowser(){
         if(browser.open){browser.hide();SetFocus(hwnd);return;}
         only(1);
@@ -531,6 +538,10 @@ struct App : Reactive {
                 if(want!=notes.open)notePad();
                 if(want && args.has("mode"))notes.setMode(args["mode"].text()=="view");
                 return answer(true,want?"The notes pad is open.":"The notes pad is closed.");
+            }
+            if(tool=="youtube_signin"){
+                signIn();
+                return answer(true,"The browser pane shows the Google sign-in for YouTube. The user signs in there; the player and Shorts then use that account.");
             }
             if(tool=="notes_read")return answer(true,Notes::load());
             if(tool=="notes_write"){
@@ -1108,6 +1119,8 @@ return el.tagName.toLowerCase();
         };
         player.onHotkey=browser.onHotkey=notes.onHotkey=hotkey;
         player.onShorts=[this]{shortsFeed();SetFocus(hwnd);};
+        // Sign in once in the browser pane; the player shares its profile.
+        player.onSignIn=[this]{signIn();};
         player.onChange=[this]{refresh=true;if(!player.open && dock)resizePending=true;};
         browser.onChange=[this]{refresh=true;if(!browser.open && dock)resizePending=true;};
         notes.onChange=[this]{refresh=true;if(!notes.open && dock)resizePending=true;};

@@ -69,6 +69,8 @@ struct Browser {
         creating=true;
         using Microsoft::WRL::Callback;
         auto options=Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+        // Must match the YouTube player, which shares this profile.
+        options->put_AdditionalBrowserArguments(L"--autoplay-policy=no-user-gesture-required");
         auto created=[this,parent](HRESULT r,ICoreWebView2Environment* e)->HRESULT{
             if(FAILED(r)||!e){fail(r);return S_OK;}
             env=e;

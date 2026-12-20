@@ -160,6 +160,7 @@ inline const char* tools=R"json([
 {"name":"browser_screenshot","description":"Take a picture of the visible page.","inputSchema":{"type":"object","properties":{}}},
 {"name":"browser_back","description":"Go back one page.","inputSchema":{"type":"object","properties":{}}},
 {"name":"browser_close","description":"Close the browser pane. Sign-ins are kept for next time.","inputSchema":{"type":"object","properties":{}}},
+{"name":"youtube_signin","description":"Open the Google sign-in for YouTube in the browser pane so the user can sign in. The YouTube player and Shorts share that sign-in. Never type the user's password; let them sign in themselves.","inputSchema":{"type":"object","properties":{}}},
 {"name":"notes_show","description":"Open the notes pad beside the terminal so the user sees it, or close it with close. mode: edit or view (rendered markdown).","inputSchema":{"type":"object","properties":{"close":{"type":"boolean"},"mode":{"type":"string"}}}},
 {"name":"notes_read","description":"Read the user's notes pad (a persistent scratch file).","inputSchema":{"type":"object","properties":{}}},
 {"name":"notes_write","description":"Replace the notes pad text, or add to the end with append. An open pad shows the change at once.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"append":{"type":"boolean"}},"required":["text"]}},

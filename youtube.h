@@ -19,7 +19,7 @@ struct Player {
     bool shorts=false; // portrait Shorts feed that moves on by itself
     RECT corner{},whole{};
     std::wstring link;
-    std::function<void()> onShorts,onChange;
+    std::function<void()> onShorts,onSignIn,onChange;
     std::function<bool(UINT)> onHotkey; // Ctrl+Shift+key; true when ADHD used it
     std::function<void(std::wstring)> onError;
 
@@ -55,7 +55,7 @@ input:focus{border-color:#ff5bad;box-shadow:0 0 14px #ff5bad55}
 .s{color:#ff5bad;font-size:12px;text-decoration:none}
 .s:hover{text-shadow:0 0 8px #ff5bad}
 </style></head><body>
-<form id="f"><div class="t">PASTE A YOUTUBE LINK</div><input id="u" placeholder="https://youtu.be/..." autofocus spellcheck="false"><div class="e" id="e"></div><a class="s" id="s" href="#">or watch Shorts</a><div class="h">Ctrl+Shift+Y closes the player</div></form>
+<form id="f"><div class="t">PASTE A YOUTUBE LINK</div><input id="u" placeholder="https://youtu.be/..." autofocus spellcheck="false"><div class="e" id="e"></div><a class="s" id="s" href="#">or watch Shorts</a><a class="s" id="g" href="#">Sign in to YouTube</a><div class="h">Ctrl+Shift+Y closes the player</div></form>
 <script>
 function parse(s){
   s=(s||'').trim();let id='',list='',start=0;
@@ -87,6 +87,7 @@ function play(p){
 const first=parse(new URLSearchParams(location.search).get('u'));
 if(first)play(first);
 document.getElementById('s').onclick=e=>{e.preventDefault();window.chrome.webview.postMessage('shorts');};
+document.getElementById('g').onclick=e=>{e.preventDefault();window.chrome.webview.postMessage('signin');};
 document.getElementById('f').onsubmit=e=>{
   e.preventDefault();
   const p=parse(document.getElementById('u').value);
@@ -149,7 +150,8 @@ document.getElementById('f').onsubmit=e=>{
             if(FAILED(hr))fail(hr);
             return S_OK;
         };
-        HRESULT hr=CreateCoreWebView2EnvironmentWithOptions(nullptr,folder(L"WebView2").c_str(),options.Get(),
+        // Same profile and options as the browser pane: one YouTube sign-in covers both.
+        HRESULT hr=CreateCoreWebView2EnvironmentWithOptions(nullptr,folder(L"Browser").c_str(),options.Get(),
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(created).Get());
         if(FAILED(hr))fail(hr);
     }
@@ -199,6 +201,7 @@ document.getElementById('f').onsubmit=e=>{
                 wchar_t* text=nullptr;
                 if(SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text){
                     if(std::wstring_view(text)==L"shorts" && onShorts)onShorts();
+                    if(std::wstring_view(text)==L"signin" && onSignIn)onSignIn();
                     CoTaskMemFree(text);
                 }
                 return S_OK;

@@ -49,7 +49,11 @@ Ctrl + Shift + Y or the footer YouTube button opens a small player in the lower-
 
 In the player box, "or watch Shorts" (or Ctrl + Shift + S) opens a tall Shorts feed on the right. When a Short ends, the feed moves to the next one by itself. A `youtube.com/shorts/` link in the clipboard starts the feed at that Short.
 
-The terminal text reflows to the left of any open pane, so nothing hides under it. The right side holds one pane at a time: the player, the browser or the notes pad.
+The video floats like picture-in-picture on a phone. Drag the dotted strip above it to move it; let go and it snaps into the nearest corner. Drag the diagonal grip at the strip's inner end, or turn the mouse wheel over the strip, to make it bigger or smaller. The × closes it. Corner and size are saved, separately for videos and Shorts. Agents can set them with the `youtube` tool's `corner` and `size`.
+
+The terminal text reflows live beside the video, on whichever side it is not. A terminal has one line width for every row, so the text keeps clear of the video's whole column rather than flowing around it.
+
+The terminal text reflows beside any open pane, so nothing hides under it. The right side holds one pane at a time: the player, the browser or the notes pad.
 
 ## Notes pad
 

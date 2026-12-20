@@ -50,7 +50,8 @@ struct Graphics {
         family=name;
     }
     int width{},height{},cw=10,ch=22,pad=16,foot=34,head=0; // head: tab strip on top
-    int dock=0; // pixels kept free on the right, beside the grid, for the video player
+    int dock=0;   // pixels kept free beside the grid for a docked pane
+    int shiftX=0; // the grid moves right by this much when the video sits on the left
     bool software=false;
     // Signals when the swap chain can take another frame: one per vblank.
     HANDLE frameWait=nullptr;

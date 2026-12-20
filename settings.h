@@ -6,11 +6,11 @@
 #include <string>
 
 struct Settings {
-    enum Id { Shake, Particles, Blur, Volume, Glow, Level, Scene, Visual, Audio, ShakeOn, BeatSync, Count };
-    static constexpr std::array<int,Count> defaults{100,100,100,50,100,1,0,1,1,1,1};
-    static constexpr std::array<int,Count> limits{200,200,200,100,200,2,2,1,1,1,1};
+    enum Id { Shake, Particles, Blur, Volume, Glow, Level, Scene, Visual, Audio, ShakeOn, BeatSync, PipCorner, PipSize, ShortsSize, Count };
+    static constexpr std::array<int,Count> defaults{100,100,100,50,100,1,0,1,1,1,1,3,34,26};
+    static constexpr std::array<int,Count> limits{200,200,200,100,200,2,2,1,1,1,1,3,80,60};
     static constexpr const wchar_t* names[Count]={L"Shake",L"Particles",L"MotionBlur",L"Volume",L"Glow",
-        L"Intensity",L"Scene",L"VisualFX",L"Audio",L"ShakeEnabled",L"BeatSync"};
+        L"Intensity",L"Scene",L"VisualFX",L"Audio",L"ShakeEnabled",L"BeatSync",L"VideoCorner",L"VideoSize",L"ShortsSize"};
     std::array<int,Count> values=defaults;
     std::filesystem::path path;
     bool failed=false;

@@ -50,7 +50,7 @@ struct App : Reactive {
     double firstFrame=0;
     std::wstring title=L"PowerShell";
     int index(LPARAM l) {
-        int col=std::clamp((short(LOWORD(l))-pad)/cw,0,grid().X-1);
+        int col=std::clamp((short(LOWORD(l))-pad-shiftX)/cw,0,grid().X-1);
         int row=std::clamp((short(HIWORD(l))-head-pad)/ch,0,grid().Y-1);
         return row*grid().X+col;
     }
@@ -149,7 +149,6 @@ struct App : Reactive {
     float strip()const{return 28*(pad/20.f);}
     void placePlayer(){
         float s=pad/20.f;
-        float room=float(height-foot-head)-24*s;
         // The grid ends left of the pane, so the shell reflows its text
         // beside it instead of under it.
         if(browser.open||notes.open){
@@ -161,12 +160,107 @@ struct App : Reactive {
             if(browser.open)browser.place(r);else notes.place(r);
             return;
         }
-        float w=std::clamp(width*.34f,240*s,480*s),h=w*9/16;
-        if(player.shorts){h=room;w=std::min(h*9/16,width*.42f);h=w*16/9;}
-        if(h>room){h=std::max(60.f,room);w=h*(player.shorts?9.f/16:16.f/9);}
-        float px=width-w-16*s,py=height-foot-h-12*s;
-        dock=player.open?int(w+24*s):0;
-        player.place({LONG(px),LONG(py),LONG(px+w),LONG(py+h)},{0,0,LONG(width),LONG(height)});
+        auto r=videoRect(videoWidth());
+        bool left=player.open && (prefs.values[Settings::PipCorner]%2==0);
+        dock=player.open?int(r.right-r.left+24*s):0;
+        shiftX=left?dock:0;
+        player.place(r,{0,0,LONG(width),LONG(height)});
+    }
+    // ---- Floating video: corners, size and dragging -----------------------
+    // Corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right.
+    float grip()const{return 22*(pad/20.f);}
+    float videoAspect()const{return player.shorts?9.f/16:16.f/9;}
+    float videoWidth()const{
+        float s=pad/20.f;
+        int pct=prefs.values[player.shorts?Settings::ShortsSize:Settings::PipSize];
+        float w=std::max(200*s,width*pct/100.f);
+        return std::min(w,maxVideoWidth());
+    }
+    float maxVideoWidth()const{
+        float s=pad/20.f,room=float(height-foot-head)-36*s-grip();
+        // Keep at least 30 columns of terminal.
+        return std::max(160*s,std::min(width-30.f*cw-2*pad-24*s,room*videoAspect()));
+    }
+    RECT videoRect(float w)const{
+        float s=pad/20.f,h=w/videoAspect();
+        int c=prefs.values[Settings::PipCorner];
+        float vx=c%2?width-w-16*s:16*s;
+        float vy=c<2?head+12*s+grip():height-foot-12*s-h;
+        return {LONG(vx),LONG(vy),LONG(vx+w),LONG(vy+h)};
+    }
+    // Grip strip above the video: drag to move, the inner end resizes.
+    enum { GripNone, GripMove, GripResize, GripClose };
+    int gripHit(int px,int py)const{
+        if(!player.framed())return GripNone;
+        auto& b=player.corner;
+        float s=pad/20.f;
+        if(py<b.top-grip()-2*s || py>b.top || px<b.left || px>b.right)return GripNone;
+        bool left=prefs.values[Settings::PipCorner]%2==0;
+        float inner=left?b.right-26*s:b.left+26*s;     // resize at the side facing the text
+        float outer=left?b.left+24*s:b.right-24*s;     // close at the window edge
+        if(left?px>=inner:px<=inner)return GripResize;
+        if(left?px<=outer:px>=outer)return GripClose;
+        return GripMove;
+    }
+    struct Drag {int kind=GripNone;POINT start{};RECT from{};} drag;
+    double snapStart=-1;RECT snapFrom{};
+    void gripDown(int px,int py){
+        drag={gripHit(px,py),{px,py},player.corner};
+        if(drag.kind==GripClose){drag.kind=GripNone;player.hide();refresh=resizePending=true;return;}
+        SetCapture(hwnd);
+    }
+    void gripMove(int px,int py){
+        float s=pad/20.f;
+        auto f=drag.from;
+        if(drag.kind==GripMove){
+            // The video follows the pointer; the text waits for the drop.
+            LONG dx=px-drag.start.x,dy=py-drag.start.y;
+            player.place({f.left+dx,f.top+dy,f.right+dx,f.bottom+dy},{0,0,LONG(width),LONG(height)});
+        }else if(drag.kind==GripResize){
+            // Grow toward the text; the outer corner stays put.
+            bool left=prefs.values[Settings::PipCorner]%2==0;
+            float w=left?float(px-f.left):float(f.right-px);
+            w=std::clamp(w,200*s,maxVideoWidth());
+            int key=player.shorts?Settings::ShortsSize:Settings::PipSize;
+            int pct=std::clamp(int(std::round(w*100/width)),5,Settings::limits[key]);
+            if(pct!=prefs.values[key]){
+                set(key,pct,false);
+                // Live reflow: relayout only when the column count changes.
+                int before=grid().X;
+                placePlayer();
+                if(grid().X!=before)layout();
+            }
+        }
+        refresh=true;
+    }
+    void gripUp(int px,int py){
+        if(drag.kind==GripMove){
+            // Snap to the nearest corner, like picture-in-picture on a phone.
+            auto& b=player.corner;
+            float cx=(b.left+b.right)*.5f,cy=(b.top+b.bottom)*.5f;
+            int c=(cx>width*.5f?1:0)+(cy>(head+height-foot)*.5f?2:0);
+            snapFrom=b;snapStart=now();
+            set(Settings::PipCorner,c);
+            layout();
+        }else if(drag.kind==GripResize){
+            prefs.save(player.shorts?Settings::ShortsSize:Settings::PipSize);
+            layout();
+        }
+        (void)px;(void)py;
+        drag={};
+        ReleaseCapture();
+        refresh=true;
+    }
+    // Eases the video from where it was dropped into its corner.
+    void snapStep(double t){
+        if(snapStart<0)return;
+        float u=std::min(1.f,float(t-snapStart)/.22f),e=1-(1-u)*(1-u)*(1-u);
+        auto to=videoRect(videoWidth());
+        auto mix=[&](LONG a,LONG b){return LONG(a+(b-a)*e);};
+        player.place({mix(snapFrom.left,to.left),mix(snapFrom.top,to.top),mix(snapFrom.right,to.right),mix(snapFrom.bottom,to.bottom)},
+                     {0,0,LONG(width),LONG(height)});
+        if(u>=1)snapStart=-1;
+        refresh=true;
     }
     // Runs the message loop until done() or the time runs out. Browser tools
     // wait here for WebView2 callbacks, which arrive as window messages.
@@ -497,6 +591,23 @@ struct App : Reactive {
                 return answer(true,"Shown.");
             }
             if(tool=="youtube"){
+                // Corner and size can change alone, without a new video.
+                std::string corner=args["corner"].text();
+                if(!corner.empty()){
+                    const char* corners[]{"top-left","top-right","bottom-left","bottom-right"};
+                    int c=-1;
+                    for(int k=0;k<4;k++)if(corner==corners[k])c=k;
+                    if(c<0)return answer(false,"corner must be top-left, top-right, bottom-left or bottom-right.");
+                    set(Settings::PipCorner,c);
+                }
+                if(args.has("size")){
+                    int key=player.shorts||args["shorts"].flag()?Settings::ShortsSize:Settings::PipSize;
+                    set(key,std::clamp(int(args["size"].number(34)),10,Settings::limits[key]));
+                }
+                if((!corner.empty()||args.has("size")) && !args.has("url") && !args.has("shorts") && !args.has("close")){
+                    resizePending=true;
+                    return answer(true,player.open?"Moved.":"Saved for the next time the player opens.");
+                }
                 if(args["close"].flag()){
                     if(player.open)player.hide();
                     return answer(true,"Closed.");
@@ -806,12 +917,27 @@ return el.tagName.toLowerCase();
                 a->resizePending=true;return 0;
             }
             case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={400,220};return 0;
-            case WM_MOUSEWHEEL:a->wheel(GET_WHEEL_DELTA_WPARAM(k)>0?-3:3);return 0;
+            case WM_MOUSEWHEEL:{
+                // Wheel over the grip strip resizes the video.
+                POINT pt{short(LOWORD(l)),short(HIWORD(l))};ScreenToClient(w,&pt);
+                if(a->gripHit(pt.x,pt.y)){
+                    int key=a->player.shorts?Settings::ShortsSize:Settings::PipSize;
+                    a->set(key,std::clamp(a->prefs.values[key]+(GET_WHEEL_DELTA_WPARAM(k)>0?3:-3),5,Settings::limits[key]));
+                    a->layout();return 0;
+                }
+                a->wheel(GET_WHEEL_DELTA_WPARAM(k)>0?-3:3);return 0;
+            }
             case WM_SETCURSOR:
                 if(LOWORD(l)==HTCLIENT){
                     POINT pt;GetCursorPos(&pt);ScreenToClient(w,&pt);
                     int inPanel=a->panel.open?a->panel.hit(float(pt.x),float(pt.y)):Panel::Outside;
-                    auto shape=a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||a->miniHit(pt.x,pt.y)||inPanel>=0?IDC_HAND:
+                    int g=a->gripHit(pt.x,pt.y);
+                    if(g==GripMove||a->drag.kind==GripMove){SetCursor(LoadCursor(nullptr,IDC_SIZEALL));return TRUE;}
+                    if(g==GripResize||a->drag.kind==GripResize){
+                        bool left=a->prefs.values[Settings::PipCorner]%2==0,top=a->prefs.values[Settings::PipCorner]<2;
+                        SetCursor(LoadCursor(nullptr,left==top?IDC_SIZENWSE:IDC_SIZENESW));return TRUE;
+                    }
+                    auto shape=g==GripClose||a->controls.hit(pt.x,pt.y)||a->controls.hitTab(pt.x,pt.y).kind||a->miniHit(pt.x,pt.y)||inPanel>=0?IDC_HAND:
                         inPanel==Panel::Empty||pt.y>=a->height-a->foot||pt.y<a->head?IDC_ARROW:IDC_IBEAM;
                     SetCursor(LoadCursor(nullptr,shape));return TRUE;
                 }
@@ -819,6 +945,7 @@ return el.tagName.toLowerCase();
             case WM_LBUTTONDOWN:{
                 SetFocus(w);
                 if(a->miniClick(short(LOWORD(l)),short(HIWORD(l))))return 0;
+                if(a->gripHit(short(LOWORD(l)),short(HIWORD(l)))){a->gripDown(short(LOWORD(l)),short(HIWORD(l)));return 0;}
                 auto tab=a->controls.hitTab(short(LOWORD(l)),short(HIWORD(l)));
                 if(tab.kind==Controls::TabSelect){if(tab.index!=a->active)a->select(tab.index);a->panel.open=false;return 0;}
                 if(tab.kind==Controls::TabClose){if(!a->closeTab(tab.index))PostQuitMessage(0);return 0;}
@@ -830,9 +957,12 @@ return el.tagName.toLowerCase();
                 SetCapture(w);a->anchor=a->end=a->index(l);a->refresh=true;return 0;
             case WM_MOUSEMOVE:
                 if(!a->fx||a->panel.open)a->refresh=true;
+                if(a->drag.kind){a->gripMove(short(LOWORD(l)),short(HIWORD(l)));return 0;}
+                if(a->player.framed())a->refresh=true;
                 if(a->panel.drag>=0){a->set(a->panel.drag,a->panel.value(short(LOWORD(l)),a->panel.drag),false);return 0;}
                 if(GetCapture()==w){a->end=a->index(l);a->refresh=true;}return 0;
             case WM_LBUTTONUP:
+                if(a->drag.kind){a->gripUp(short(LOWORD(l)),short(HIWORD(l)));return 0;}
                 if(a->panel.drag>=0){a->prefs.save(a->panel.drag);a->panel.drag=-1;ReleaseCapture();a->refresh=true;return 0;}
                 ReleaseCapture();if(a->anchor==a->end)a->anchor=-1;a->refresh=true;return 0;
             case WM_MBUTTONDOWN:{
@@ -862,7 +992,8 @@ return el.tagName.toLowerCase();
             check(ResizePseudoConsole(tab->console,grid()));
             vt(ghostty_terminal_resize(tab->term,grid().X,grid().Y,cw,ch));
         }
-        resizePending=false; refresh=rebuild=true;
+        // The grid may have changed size, so the next frame repaints in full.
+        resizePending=false; refresh=rebuild=switching=true;
         hz=refreshRate(hwnd);
         anchor=-1;x=-1;scroll=0;
     }
@@ -982,7 +1113,7 @@ return el.tagName.toLowerCase();
         dc->SetTransform(Matrix3x2F::Identity());
         dc->PopAxisAlignedClip();
         if(bar.total>bar.len && bar.offset+bar.len<bar.total){
-            rect(width-dock-6,head+pad+(bottom-pad)*bar.offset/bar.total,3,
+            rect(shiftX?width-6.f:width-dock-6.f,head+pad+(bottom-pad)*bar.offset/bar.total,3,
                  std::max(8.f,(bottom-pad)*bar.len/bar.total),accent,.65f);
         }
         std::vector<std::wstring> labels;
@@ -1003,7 +1134,29 @@ return el.tagName.toLowerCase();
             brush->SetColor(ColorF(accent,.9f));
             dc->DrawRoundedRectangle(RoundedRect(RectF(b.left-1.5f*s,top-1.5f*s,b.right+1.5f*s,b.bottom+1.5f*s),6*s,6*s),brush.Get(),1.5f*s);
         };
-        if(player.framed())frame(player.corner,0);
+        snapStep(t);
+        if(player.framed()){
+            // Grip strip: drag dots in the middle, resize at the inner end, × at the outer end.
+            auto& b=player.corner;
+            float s=pad/20.f,top=b.top-grip();
+            frame(b,grip());
+            rect(float(b.left),top,float(b.right-b.left),grip()-1*s,0x19132f);
+            POINT mouse;GetCursorPos(&mouse);ScreenToClient(hwnd,&mouse);
+            int hot=drag.kind?drag.kind:gripHit(mouse.x,mouse.y);
+            float mid=(b.left+b.right)*.5f,cy=top+grip()*.5f;
+            for(int i=-2;i<=2;i++)dot(mid+i*7*s,cy,1.6f*s,hot==GripMove?0xffffff:0x8f82ad,1);
+            bool left=prefs.values[Settings::PipCorner]%2==0;
+            float rx=left?b.right-14*s:b.left+14*s,d=left?1.f:-1.f;
+            unsigned rc=hot==GripResize?accent:0x8f82ad;
+            for(int i=0;i<3;i++){
+                float k=(3+i*3.5f)*s;
+                line(rx+d*(5*s-k),cy+5*s,rx+d*5*s,cy+5*s-k,rc,1,1.3f*s);
+            }
+            float cxx=left?b.left+12*s:b.right-12*s;
+            unsigned cc=hot==GripClose?0xff5bad:0x8f82ad;
+            line(cxx-4*s,cy-4*s,cxx+4*s,cy+4*s,cc,1,1.4f*s);
+            line(cxx-4*s,cy+4*s,cxx+4*s,cy-4*s,cc,1,1.4f*s);
+        }
         if(notes.shown)frame(notes.bounds,0);
         if(browser.shown){
             auto& b=browser.bounds;

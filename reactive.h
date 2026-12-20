@@ -46,7 +46,7 @@ struct Reactive : Letters {
         // The terminal sits below the tab strip.
         // A beat nudges the text down a little, then it springs back.
         float bump=on&&prefs.values[Settings::ShakeOn]?std::round(beat*beat*3.5f*prefs.factor(Settings::Shake)*pad/20.f):0;
-        camera=Matrix3x2F::Translation(0,head+bump);
+        camera=Matrix3x2F::Translation(float(shiftX),head+bump);
         float age=float(t-impactTime);
         float u=age/(clearing?.22f:.155f);
         if(!on||!prefs.values[Settings::ShakeOn]||u<0||u>=1)return;
@@ -54,7 +54,7 @@ struct Reactive : Letters {
         float dx=std::round(strength*(clearing?10.f:4.f)*std::sin(32*u));
         float dy=std::round(strength*(clearing?7.f:8.f)*std::sin(22*u));
         peak[clearing]=std::max(peak[clearing],std::hypot(dx,dy));
-        camera=Matrix3x2F::Translation(dx,dy+head+bump);
+        camera=Matrix3x2F::Translation(dx+shiftX,dy+head+bump);
     }
     // Neon text: blur the cached page and add it back, so every glyph glows
     // in its own color. The terminal background is subtracted first.

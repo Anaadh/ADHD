@@ -1,0 +1,20 @@
+[package]
+name = "adhd"
+version = "0.1.0"
+edition = "2024"
+description = "ADHD Miami Vice terminal, cross-platform with Rune"
+publish = false
+
+[[bin]]
+name = "adhd"
+path = "src/main.rs"
+
+[dependencies]
+# Rune is pre-release: pin a `dev` revision (the same one Agenttop uses).
+rune = { git = "https://github.com/anomalyco/rune", rev = "4f33e130969da5964806b6fe8931f67e838410f3" }
+# Terminal state and the platform PTY (ConPTY on Windows, Unix PTYs on macOS and Linux).
+alacritty_terminal = "0.26"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

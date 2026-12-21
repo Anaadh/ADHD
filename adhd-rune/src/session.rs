@@ -61,7 +61,13 @@ pub struct Session {
 const HISTORY: usize = 10_000;
 
 impl Session {
-    pub fn start(size: Size, cell: (u16, u16), wake: rune::Waker) -> std::io::Result<Session> {
+    pub fn start(
+        size: Size,
+        cell: (u16, u16),
+        wake: rune::Waker,
+        working_directory: Option<std::path::PathBuf>,
+        mut env: HashMap<String, String>,
+    ) -> std::io::Result<Session> {
         let (tx, events) = channel();
         let proxy = Proxy {
             tx,
@@ -74,12 +80,12 @@ impl Session {
         let term = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
 
         // ADHD advertises a 256-colour, true-colour terminal to its shells.
-        let mut env = HashMap::new();
+
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
         let options = tty::Options {
-            shell: shell(),
-            working_directory: None,
+            shell: shell(&mut env)?,
+            working_directory,
             drain_on_exit: false,
             env,
             #[cfg(windows)]
@@ -123,13 +129,58 @@ fn window_size(size: Size, (cell_width, cell_height): (u16, u16)) -> WindowSize 
 }
 
 /// The C++ ADHD starts Windows PowerShell; macOS and Linux get the user's login shell.
-fn shell() -> Option<tty::Shell> {
+fn shell(env: &mut HashMap<String, String>) -> std::io::Result<Option<tty::Shell>> {
+    #[cfg(target_os = "linux")]
+    {
+        let exe = std::env::var("SHELL").unwrap_or_default();
+        let dir = crate::data_dir().join("shell");
+        env.insert(
+            "ADHD_PLAIN".into(),
+            u8::from(std::env::args().any(|a| a == "--plain")).to_string(),
+        );
+        match exe.rsplit('/').next() {
+            Some("bash") => {
+                let rc = dir.join("bashrc");
+                crate::notes::save(&rc, include_bytes!("prompt.bash"))?;
+                return Ok(Some(tty::Shell::new(
+                    exe,
+                    vec!["--rcfile".into(), rc.display().to_string()],
+                )));
+            }
+            Some("zsh") => {
+                crate::notes::save(&dir.join(".zshrc"), include_bytes!("prompt.zsh"))?;
+                crate::notes::save(&dir.join(".zshenv"),br#"[[ -r ${ADHD_ZDOTDIR:-$HOME}/.zshenv ]] && source "${ADHD_ZDOTDIR:-$HOME}/.zshenv"
+"#)?;
+                env.insert(
+                    "ADHD_ZDOTDIR".into(),
+                    std::env::var("ZDOTDIR").unwrap_or_default(),
+                );
+                env.insert("ZDOTDIR".into(), dir.display().to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(shell_default())
+}
+fn shell_default() -> Option<tty::Shell> {
     #[cfg(windows)]
     {
-        Some(tty::Shell::new("powershell.exe".into(), vec!["-NoLogo".into()]))
+        Some(tty::Shell::new(
+            "powershell.exe".into(),
+            vec!["-NoLogo".into()],
+        ))
     }
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self
+            .notifier
+            .0
+            .send(alacritty_terminal::event_loop::Msg::Shutdown);
     }
 }

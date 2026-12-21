@@ -14,6 +14,12 @@ path = "src/main.rs"
 rune = { git = "https://github.com/anomalyco/rune", rev = "4f33e130969da5964806b6fe8931f67e838410f3" }
 # Terminal state and the platform PTY (ConPTY on Windows, Unix PTYs on macOS and Linux).
 alacritty_terminal = "0.26"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+base64 = "0.22"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+pulldown-cmark = {version="0.13",default-features=false}
 
 [profile.release]
 lto = "thin"

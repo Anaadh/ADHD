@@ -1,9 +1,62 @@
-//! ADHD, the Miami Vice terminal, on Rune: one window, one shell, for Windows, macOS and Linux.
-//!
-//! Prototype scope: a live shell drawn as a Rune `grid` with ADHD's font, cell metrics, palette
-//! and cursor bar. Tabs, the footer, the effects, the media player and the web panes are not
-//! ported yet.
+//! ADHD Miami Vice terminal for Rune.
+mod control;
+mod effects;
+mod media;
+mod notes;
+mod ui;
+mod web;
+use rune::{Key, row, text};
+use serde_json::{Value, json};
+use std::{path::PathBuf, time::Duration};
 
+fn data_dir() -> PathBuf {
+    std::env::var_os("ADHD_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+                })
+                .join("adhd")
+        })
+}
+
+struct Tab {
+    id: u32,
+    label: String,
+    title: String,
+    unread: bool,
+    session: Session,
+}
+impl Tab {
+    fn name(&self) -> &str {
+        if self.label.is_empty() {
+            &self.title
+        } else {
+            &self.label
+        }
+    }
+    fn visible(&self) -> String {
+        let term = self.session.term.lock();
+        let pal = palette();
+        let mut lines = vec![String::new(); term.screen_lines()];
+        let content = term.renderable_content();
+        for c in content.display_iter {
+            let y = (c.point.line.0 + content.display_offset as i32) as usize;
+            if let Some(line) = lines.get_mut(y) {
+                line.push_str(&read_cell(c.cell, content.colors, &pal).text);
+            }
+        }
+        lines
+            .iter()
+            .map(|l| l.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_end()
+            .into()
+    }
+}
 mod input;
 mod screen;
 mod session;
@@ -49,7 +102,24 @@ struct Stats {
 }
 
 struct State {
-    session: Option<Session>,
+    tabs: Vec<Tab>,
+    active: usize,
+    next: u32,
+    wake: Option<Waker>,
+    points: f32,
+    selection: Option<(usize, usize)>,
+    fx: effects::Effects,
+    notes: notes::Notes,
+    media: media::Media,
+    web: web::Web,
+    control: control::Control,
+    banner: Option<(String, Instant)>,
+    fps: f32,
+    frames: u32,
+    last: Instant,
+    width: f32,
+    height: f32,
+
     /// The fixed terminal of the `sample` scene; it replaces the shell when set.
     sample: Option<Term<VoidListener>>,
     error: Option<String>,
@@ -67,12 +137,14 @@ struct State {
 
 impl State {
     fn cell(&self) -> (f32, f32, f32) {
-        metrics(POINTS, self.scale)
+        metrics(self.points, self.scale)
     }
 
     fn style(&self) -> TextStyle {
         let (_, ch, size) = self.cell();
-        TextStyle::new(size, 400.0).family(rune::Family::intern(MONO)).lh(ch)
+        TextStyle::new(size, 400.0)
+            .family(rune::Family::intern(MONO))
+            .lh(ch)
     }
 
     /// Fits the grid to the area the layout gave it and tells the shell.
@@ -88,8 +160,11 @@ impl State {
             rows: ((h / ch).floor() as u16).max(1),
         };
         let px = ((cw * scale).round() as u16, (ch * scale).round() as u16);
-        if let Some(s) = &mut self.session {
-            s.resize(size, px);
+        if size != self.size {
+            self.reset();
+        }
+        for tab in &mut self.tabs {
+            tab.session.resize(size, px);
         }
         if let Some(term) = &mut self.sample {
             term.resize(size);
@@ -103,12 +178,12 @@ impl State {
         let started = Instant::now();
         let (cells, caret) = if let Some(term) = &self.sample {
             self.read(term)
-        } else if let Some(session) = &self.session {
-            self.read(&session.term.lock())
+        } else if let Some(tab) = self.tabs.get(self.active) {
+            self.read(&tab.session.term.lock())
         } else {
             return;
         };
-        self.show(cells, caret);
+        self.render_cells(cells, caret);
         self.stats.refresh += started.elapsed();
         self.stats.changed += 1;
     }
@@ -128,11 +203,13 @@ impl State {
         let c = content.cursor;
         let shown = content.mode.contains(TermMode::SHOW_CURSOR) && c.shape != CursorShape::Hidden;
         let y = c.point.line.0 + offset;
-        let caret = (shown && (0..lines as i32).contains(&y)).then_some((c.point.column.0 as u16, y as u16));
+        let caret = (shown && (0..lines as i32).contains(&y))
+            .then_some((c.point.column.0 as u16, y as u16));
         (cells, caret)
     }
 
-    fn show(&mut self, cells: Vec<Vec<Cell>>, caret: Option<(u16, u16)>) {
+    fn render_cells(&mut self, cells: Vec<Vec<Cell>>, caret: Option<(u16, u16)>) {
+        self.fx.diff(&cells);
         self.caret = caret;
         let style = self.style();
         let (cw, ch, _) = self.cell();
@@ -148,6 +225,7 @@ impl State {
                 rebuilt += 1;
             }
         }
+        self.fx.prev = cells;
         self.stats.rows += rebuilt;
     }
 
@@ -184,7 +262,24 @@ impl State {
 
 fn init() -> State {
     State {
-        session: None,
+        tabs: vec![],
+        active: 0,
+        next: 1,
+        wake: None,
+        points: POINTS,
+        selection: None,
+        fx: effects::Effects::new(),
+        notes: notes::Notes::new(),
+        media: Default::default(),
+        web: Default::default(),
+        control: Default::default(),
+        banner: None,
+        fps: 0.,
+        frames: 0,
+        last: Instant::now(),
+        width: 1100.,
+        height: 710.,
+
         sample: None,
         error: None,
         rows: Vec::new(),
@@ -207,15 +302,13 @@ fn setup(s: &mut State, wake: Waker) {
     if s.sample.is_some() {
         return;
     }
-    let (cw, ch, _) = s.cell();
-    match Session::start(s.size, (cw as u16, ch as u16), wake) {
-        Ok(session) => s.session = Some(session),
-        Err(e) => s.error = Some(format!("Could not start the shell: {e}")),
+    s.control = control::Control::start(wake.clone());
+    s.wake = Some(wake);
+    if let Err(e) = s.open(&json!({})) {
+        s.error = Some(e);
     }
-    if s.bench
-        && let Some(session) = &s.session
-    {
-        session.write(bench_command().into_bytes());
+    if s.bench {
+        s.send(bench_command().into_bytes());
     }
 }
 
@@ -228,79 +321,8 @@ fn bench_command() -> String {
     }
 }
 
-fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    if let Some(session) = &mut s.session {
-        while let Ok(event) = session.events.try_recv() {
-            match event {
-                Event::Wakeup => s.dirty = true,
-                Event::PtyWrite(text) => session.write(text.into_bytes()),
-                Event::Title(title) => tx.set_title(format!("ADHD     /     {title}")),
-                Event::ResetTitle => tx.set_title("ADHD     /     Miami Vice"),
-                Event::Exit | Event::ChildExit(_) => session.exited = true,
-                _ => {}
-            }
-        }
-        if session.exited {
-            // ADHD closes a tab when its shell exits; with one tab that closes the window.
-            tx.close_window();
-            return false;
-        }
-    }
-    if s.stats.on {
-        s.stats.frames += 1;
-    }
-    if s.dirty {
-        s.dirty = false;
-        s.refresh();
-        changed = true;
-    }
-    if s.stats.on {
-        s.report();
-    }
-    changed
-}
-
-fn on_key(s: &mut State, e: &KeyEvent, _tx: &mut Tx) -> bool {
-    let Some(session) = &s.session else { return false };
-    let mode = *session.term.lock().mode();
-    match input::encode(e, mode) {
-        Some(bytes) => {
-            // Typing jumps back to the bottom of the scrollback, as terminals do.
-            session
-                .term
-                .lock()
-                .scroll_display(alacritty_terminal::grid::Scroll::Bottom);
-            session.write(bytes);
-            true
-        }
-        None => false,
-    }
-}
-
-fn view(s: &State, _cx: &mut Cx<State>) -> El {
-    let (cw, ch, _) = s.cell();
-    let mut screen = grid(s.size.cols, cw, ch, s.rows.clone());
-    if let Some(msg) = &s.error {
-        screen = rune::text(msg.clone()).color(color(ACCENT));
-    }
-    let mut area = el()
-        .grow(1.0)
-        .w_full()
-        .on_layout_tx(|s: &mut State, [_, _, w, h], tx: &mut Tx| s.layout(w, h, tx.scale()))
-        .child(screen);
-    // graphics.h / main.cpp: the cursor is an accent bar max(2, cw/4) pixels wide, a cell tall.
-    if let Some((x, y)) = s.caret {
-        let bar = ((cw * s.scale / 4.0).floor().max(2.0)) / s.scale;
-        area = area.child(
-            el().absolute(x as f32 * cw, y as f32 * ch)
-                .size(bar, ch)
-                .fill(color(ACCENT)),
-        );
-    }
-    col().w_full().h_full().fill(color(BACKGROUND)).padding(PAD).child(area)
-}
-
+mod terminal;
+use terminal::{on_key, poll, view};
 /// A fixed screen for headless snapshots: `adhd --snap out.png --scene sample` (debug builds).
 fn sample(s: &mut State) {
     let mut term = Term::new(Config::default(), &s.size, VoidListener);
@@ -319,7 +341,7 @@ fn sample(s: &mut State) {
     text += "\r\n\x1b[38;2;255;128;0mtruecolor\x1b[0m\r\n|\u{65e5}\u{672c}\u{8a9e}|wide\r\n|\u{f001}|\u{f04b}|\u{2714}|\u{2500}\u{2524}icons\r\n|123456|ruler\r\n> ";
     Processor::<StdSyncHandler>::new().advance(&mut term, text.as_bytes());
     // The rows are built by `refresh`, once layout has set the scale and the grid size.
-    s.session = None;
+    s.tabs.clear();
     s.sample = Some(term);
     s.dirty = true;
 }
@@ -332,6 +354,9 @@ static FONTS: &[&[u8]] = &[
 ];
 
 fn main() {
+    if control::cli() {
+        return;
+    }
     rune::run(AppSpec::<State> {
         title: "ADHD     /     Miami Vice".into(),
         size: (1100.0, 710.0),
@@ -345,4 +370,15 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
     });
+}
+
+#[test]
+fn scaled_cells_are_whole_pixels() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for points in (10..=40).step_by(2) {
+            let (w, h, _) = metrics(points as f32, scale);
+            assert!((w * scale).fract().abs() < 0.001);
+            assert!((h * scale).fract().abs() < 0.001);
+        }
+    }
 }

@@ -21,8 +21,8 @@ pub const BACKGROUND: Rgb = [15, 12, 32];
 /// `session.h`: the Miami Vice ANSI colours, then the standard cube and grey ramp.
 pub fn palette() -> [Rgb; 256] {
     const THEME: [u32; 16] = [
-        0x211933, 0xff6088, 0x60f6c4, 0xffc37d, 0x8aafff, 0xff70ca, 0x53e9f5, 0xddd7ef, 0x958aaf, 0xff91ab, 0x92ffd8,
-        0xffdc91, 0xb0caff, 0xffa3df, 0x93ffff, 0xfffaff,
+        0x211933, 0xff6088, 0x60f6c4, 0xffc37d, 0x8aafff, 0xff70ca, 0x53e9f5, 0xddd7ef, 0x958aaf,
+        0xff91ab, 0x92ffd8, 0xffdc91, 0xb0caff, 0xffa3df, 0x93ffff, 0xfffaff,
     ];
     let mut p = [[0u8; 3]; 256];
     for (i, c) in THEME.iter().enumerate() {
@@ -64,7 +64,9 @@ fn resolve(c: Ansi, colors: &Colors, pal: &[Rgb; 256]) -> Rgb {
                 return c;
             }
             match n {
-                NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => FOREGROUND,
+                NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => {
+                    FOREGROUND
+                }
                 NamedColor::Background => BACKGROUND,
                 NamedColor::DimForeground => mix(FOREGROUND, BACKGROUND),
                 _ if i < 16 => pal[i],
@@ -92,7 +94,11 @@ pub struct Cell {
     pub width: u8,
 }
 
-pub fn read_cell(cell: &alacritty_terminal::term::cell::Cell, colors: &Colors, pal: &[Rgb; 256]) -> Cell {
+pub fn read_cell(
+    cell: &alacritty_terminal::term::cell::Cell,
+    colors: &Colors,
+    pal: &[Rgb; 256],
+) -> Cell {
     let mut fg = resolve(cell.fg, colors, pal);
     let mut bg = resolve(cell.bg, colors, pal);
     let f = cell.flags;
@@ -103,13 +109,14 @@ pub fn read_cell(cell: &alacritty_terminal::term::cell::Cell, colors: &Colors, p
     if f.contains(Flags::DIM) {
         fg = mix(fg, bg);
     }
-    let width = if f.contains(Flags::WIDE_CHAR_SPACER) || f.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-        0
-    } else if f.contains(Flags::WIDE_CHAR) {
-        2
-    } else {
-        1
-    };
+    let width =
+        if f.contains(Flags::WIDE_CHAR_SPACER) || f.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            0
+        } else if f.contains(Flags::WIDE_CHAR) {
+            2
+        } else {
+            1
+        };
     let mut text = String::new();
     if !f.contains(Flags::HIDDEN) && width != 0 {
         text.push(cell.c);
@@ -174,7 +181,12 @@ pub fn build_row(cells: &[Cell], style: TextStyle, cell: (f32, f32), px: f32) ->
             if !on {
                 continue;
             }
-            match rules.iter_mut().rev().take(2).find(|r| r.1 == col && r.2 == y && r.3 == c.fg) {
+            match rules
+                .iter_mut()
+                .rev()
+                .take(2)
+                .find(|r| r.1 == col && r.2 == y && r.3 == c.fg)
+            {
                 Some(rule) => rule.1 += 1,
                 None => rules.push((col, col + 1, y, c.fg)),
             }
@@ -203,15 +215,24 @@ pub fn build_row(cells: &[Cell], style: TextStyle, cell: (f32, f32), px: f32) ->
         row = row.fill(start, end, color(rgb));
     }
     if !rules.is_empty() {
-        let shape = rules.iter().fold(Shape::new(), |shape, &(start, end, y, rgb)| {
-            let (x, w) = (start as f32 * cell.0, (end - start) as f32 * cell.0);
-            shape.rect([x, y * px, w, px], color(rgb))
-        });
+        let shape = rules
+            .iter()
+            .fold(Shape::new(), |shape, &(start, end, y, rgb)| {
+                let (x, w) = (start as f32 * cell.0, (end - start) as f32 * cell.0);
+                shape.rect([x, y * px, w, px], color(rgb))
+            });
         row = row.shape(shape);
     }
     for (col, c) in pinned {
         let spans = ink(c, 0, c.text.len()).into_iter().collect();
-        row = row.cell_rich(col, c.width.max(1) as u16, c.text.clone(), spans, style, color(c.fg));
+        row = row.cell_rich(
+            col,
+            c.width.max(1) as u16,
+            c.text.clone(),
+            spans,
+            style,
+            color(c.fg),
+        );
     }
     Rc::new(row)
 }

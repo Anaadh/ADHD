@@ -1,5 +1,7 @@
 ﻿# ADHD
 
+On Linux, [build the Rune port](adhd-rune/README.md). It uses your local shell and the shortcuts below. The Windows build instructions and PowerShell examples apply to the C++ version.
+
 ADHD Miami Vice is a Windows x64 terminal prototype. It renders with VSync at the refresh rate of the window's display, for example 144 FPS on a 144 Hz monitor. Run ADHD.exe with ghostty-vt.dll and the fonts directory beside it. It starts Windows PowerShell in the current directory with `TERM=xterm-256color` and `COLORTERM=truecolor` for the session. Change to your project folder and type `claude` or `codex`. Use `ADHD.exe --wsl` for WSL.
 
 | Key | Action |

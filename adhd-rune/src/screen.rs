@@ -10,7 +10,7 @@ use std::rc::Rc;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color as Ansi, NamedColor};
-use rune::{Color, GridRow, Span, TextStyle};
+use rune::{Color, GridRow, Shape, Span, TextStyle};
 
 pub type Rgb = [u8; 3];
 
@@ -87,6 +87,7 @@ pub struct Cell {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strike: bool,
     /// 2 for the first half of a wide character, 0 for its spacer, else 1.
     pub width: u8,
 }
@@ -123,6 +124,7 @@ pub fn read_cell(cell: &alacritty_terminal::term::cell::Cell, colors: &Colors, p
         bold: f.contains(Flags::BOLD),
         italic: f.contains(Flags::ITALIC),
         underline: f.intersects(Flags::ALL_UNDERLINES),
+        strike: f.contains(Flags::STRIKEOUT),
         width,
     }
 }
@@ -135,7 +137,7 @@ pub fn row_hash(cells: &[Cell]) -> u64 {
 
 /// The span for a cell's ink over `start..end`, or `None` for plain foreground text.
 fn ink(c: &Cell, start: usize, end: usize) -> Option<Span> {
-    if c.fg == FOREGROUND && !c.bold && !c.italic && !c.underline {
+    if c.fg == FOREGROUND && !c.bold && !c.italic {
         return None;
     }
     let mut s = Span::new(start, end).color(color(c.fg));
@@ -145,20 +147,20 @@ fn ink(c: &Cell, start: usize, end: usize) -> Option<Span> {
     if c.italic {
         s = s.italic();
     }
-    if c.underline {
-        s = s.underline(color(c.fg));
-    }
     Some(s)
 }
 
 /// Builds one `GridRow`. As in `graphics.h`, runs of ASCII are one line of text and every other
 /// cell is drawn on its own at its column, so a fallback glyph cannot move the ones after it.
-/// Background runs are fills.
-pub fn build_row(cells: &[Cell], style: TextStyle) -> Rc<GridRow> {
+/// Background runs are fills. `cell` is the cell size in points and `px` one pixel in points.
+pub fn build_row(cells: &[Cell], style: TextStyle, cell: (f32, f32), px: f32) -> Rc<GridRow> {
     let mut line = String::with_capacity(cells.len());
     let mut spans: Vec<Span> = Vec::new();
     let mut fills: Vec<(u16, u16, Rgb)> = Vec::new();
     let mut pinned: Vec<(u16, &Cell)> = Vec::new();
+    // graphics.h: one-pixel rules, the underline at `ch-2` and the strikethrough at `ch/2`.
+    let ch = (cell.1 / px).round();
+    let mut rules: Vec<(u16, u16, f32, Rgb)> = Vec::new();
 
     for (col, c) in cells.iter().enumerate() {
         let col = col as u16;
@@ -168,6 +170,15 @@ pub fn build_row(cells: &[Cell], style: TextStyle) -> Rc<GridRow> {
                 _ => fills.push((col, col + 1, c.bg)),
             }
         }
+        for (on, y) in [(c.underline, ch - 2.0), (c.strike, (ch / 2.0).floor())] {
+            if !on {
+                continue;
+            }
+            match rules.iter_mut().rev().take(2).find(|r| r.1 == col && r.2 == y && r.3 == c.fg) {
+                Some(rule) => rule.1 += 1,
+                None => rules.push((col, col + 1, y, c.fg)),
+            }
+        }
         let start = line.len();
         let ascii = c.text.len() == 1 && !c.text.starts_with(|c: char| c.is_ascii_control());
         line.push_str(if ascii { &c.text } else { " " });
@@ -175,7 +186,7 @@ pub fn build_row(cells: &[Cell], style: TextStyle) -> Rc<GridRow> {
             // One span per run of equal ink, not per cell.
             let same = col > 0 && {
                 let p = &cells[col as usize - 1];
-                p.text.len() == 1 && (p.fg, p.bold, p.italic, p.underline) == (c.fg, c.bold, c.italic, c.underline)
+                p.text.len() == 1 && (p.fg, p.bold, p.italic) == (c.fg, c.bold, c.italic)
             };
             match (spans.last_mut(), ink(c, start, line.len())) {
                 (Some(last), Some(_)) if same => last.end = line.len() as _,
@@ -190,6 +201,13 @@ pub fn build_row(cells: &[Cell], style: TextStyle) -> Rc<GridRow> {
     let mut row = GridRow::new(line, spans, style).color(color(FOREGROUND));
     for (start, end, rgb) in fills {
         row = row.fill(start, end, color(rgb));
+    }
+    if !rules.is_empty() {
+        let shape = rules.iter().fold(Shape::new(), |shape, &(start, end, y, rgb)| {
+            let (x, w) = (start as f32 * cell.0, (end - start) as f32 * cell.0);
+            shape.rect([x, y * px, w, px], color(rgb))
+        });
+        row = row.shape(shape);
     }
     for (col, c) in pinned {
         let spans = ink(c, 0, c.text.len()).into_iter().collect();

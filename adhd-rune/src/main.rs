@@ -50,6 +50,8 @@ struct Stats {
 
 struct State {
     session: Option<Session>,
+    /// The fixed terminal of the `sample` scene; it replaces the shell when set.
+    sample: Option<Term<VoidListener>>,
     error: Option<String>,
     rows: Vec<Rc<GridRow>>,
     hashes: Vec<u64>,
@@ -89,15 +91,23 @@ impl State {
         if let Some(s) = &mut self.session {
             s.resize(size, px);
         }
+        if let Some(term) = &mut self.sample {
+            term.resize(size);
+        }
         self.size = size;
         self.dirty = true;
     }
 
     /// Reads the terminal and rebuilds the rows whose cells changed.
     fn refresh(&mut self) {
-        let Some(session) = &self.session else { return };
         let started = Instant::now();
-        let (cells, caret) = self.read(&session.term.lock());
+        let (cells, caret) = if let Some(term) = &self.sample {
+            self.read(term)
+        } else if let Some(session) = &self.session {
+            self.read(&session.term.lock())
+        } else {
+            return;
+        };
         self.show(cells, caret);
         self.stats.refresh += started.elapsed();
         self.stats.changed += 1;
@@ -125,6 +135,7 @@ impl State {
     fn show(&mut self, cells: Vec<Vec<Cell>>, caret: Option<(u16, u16)>) {
         self.caret = caret;
         let style = self.style();
+        let (cw, ch, _) = self.cell();
         self.rows
             .resize_with(cells.len(), || Rc::new(GridRow::new("", vec![], style)));
         self.hashes.resize(cells.len(), u64::MAX);
@@ -133,7 +144,7 @@ impl State {
             let h = row_hash(row);
             if self.hashes[y] != h {
                 self.hashes[y] = h;
-                self.rows[y] = build_row(row, style);
+                self.rows[y] = build_row(row, style, (cw, ch), 1.0 / self.scale);
                 rebuilt += 1;
             }
         }
@@ -174,6 +185,7 @@ impl State {
 fn init() -> State {
     State {
         session: None,
+        sample: None,
         error: None,
         rows: Vec::new(),
         hashes: Vec::new(),
@@ -192,6 +204,9 @@ fn init() -> State {
 }
 
 fn setup(s: &mut State, wake: Waker) {
+    if s.sample.is_some() {
+        return;
+    }
     let (cw, ch, _) = s.cell();
     match Session::start(s.size, (cw as u16, ch as u16), wake) {
         Ok(session) => s.session = Some(session),
@@ -290,7 +305,7 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
 fn sample(s: &mut State) {
     let mut term = Term::new(Config::default(), &s.size, VoidListener);
     let mut text = String::from(
-        "PS C:\\> plain \x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline\x1b[0m \x1b[2mfaint\x1b[0m \x1b[7minverse\x1b[0m\r\n",
+        "PS C:\\> plain \x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline\x1b[0m \x1b[2mfaint\x1b[0m \x1b[7minverse\x1b[0m \x1b[9mstrike\x1b[0m \x1b[4;9;31mboth\x1b[0m\r\n",
     );
     for base in [30, 90, 40, 100] {
         for i in 0..8 {
@@ -303,8 +318,10 @@ fn sample(s: &mut State) {
     }
     text += "\r\n\x1b[38;2;255;128;0mtruecolor\x1b[0m\r\n|\u{65e5}\u{672c}\u{8a9e}|wide\r\n|\u{f001}|\u{f04b}|\u{2714}|\u{2500}\u{2524}icons\r\n|123456|ruler\r\n> ";
     Processor::<StdSyncHandler>::new().advance(&mut term, text.as_bytes());
-    let (cells, caret) = s.read(&term);
-    s.show(cells, caret);
+    // The rows are built by `refresh`, once layout has set the scale and the grid size.
+    s.session = None;
+    s.sample = Some(term);
+    s.dirty = true;
 }
 
 static FONTS: &[&[u8]] = &[

@@ -1,7 +1,7 @@
 //! Rune key events to the bytes an xterm-256color terminal sends.
 
 use alacritty_terminal::term::TermMode;
-use rune::{Key, KeyEvent};
+use rune::{Key, KeyEvent, Mods};
 
 /// The xterm modifier parameter: 1 + shift + 2·alt + 4·ctrl.
 fn modifier(e: &KeyEvent) -> u8 {
@@ -45,6 +45,27 @@ fn control(c: char) -> Option<u8> {
     }
 }
 
+/// A mouse report, for programs that ask for the mouse: `button` as xterm numbers it, at a cell.
+pub fn mouse(
+    button: u8,
+    (col, row): (usize, usize),
+    down: bool,
+    mods: Mods,
+    mode: TermMode,
+) -> Vec<u8> {
+    let held = button + 4 * mods.shift as u8 + 8 * mods.alt as u8 + 16 * mods.ctrl as u8;
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let end = if down { 'M' } else { 'm' };
+        return format!("\x1b[<{held};{};{}{end}", col + 1, row + 1).into_bytes();
+    }
+    // The old form has one byte for each number, and no cells past 223.
+    if col > 222 || row > 222 {
+        return Vec::new();
+    }
+    let held = if down { held } else { held | 3 };
+    vec![0x1b, b'[', b'M', 32 + held, 33 + col as u8, 33 + row as u8]
+}
+
 /// The bytes for `e`, or `None` when the key means nothing to a shell.
 pub fn encode(e: &KeyEvent, mode: TermMode) -> Option<Vec<u8>> {
     let alt = |mut b: Vec<u8>| {
@@ -62,8 +83,10 @@ pub fn encode(e: &KeyEvent, mode: TermMode) -> Option<Vec<u8>> {
             alt(vec![control(c)?])
         }
         Key::Text(t) => alt(t.as_bytes().to_vec()),
+        // main.cpp: Shift+Enter is Meta+Enter, a new line in Claude Code; Ctrl+Backspace deletes a word.
+        Key::Enter if e.mods.shift => b"\x1b\r".to_vec(),
         Key::Enter => alt(b"\r".to_vec()),
-        Key::Backspace => alt(if e.mods.ctrl { vec![0x08] } else { vec![0x7f] }),
+        Key::Backspace => alt(if e.mods.ctrl { vec![0x17] } else { vec![0x7f] }),
         Key::Tab if e.mods.shift => b"\x1b[Z".to_vec(),
         Key::Tab => alt(b"\t".to_vec()),
         Key::Escape => b"\x1b".to_vec(),

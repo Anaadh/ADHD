@@ -1,0 +1,2 @@
+# The shells read these files, and none of them accepts CRLF line ends.
+src/shell/* text eol=lf

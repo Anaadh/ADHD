@@ -1,0 +1,7 @@
+ZDOTDIR=$ADHD_ZDOTDIR
+# The system's zshrc may have placed the history beside this file.
+[[ $HISTFILE == $ADHD_SHELL_DIR/* ]] && HISTFILE=$ZDOTDIR/.zsh_history
+[[ -r $ZDOTDIR/.zshrc ]] && source $ZDOTDIR/.zshrc
+[[ $ZDOTDIR == $HOME ]] && unset ZDOTDIR
+unset ADHD_ZDOTDIR
+source $ADHD_SHELL_DIR/prompt.sh

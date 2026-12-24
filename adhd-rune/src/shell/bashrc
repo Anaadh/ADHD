@@ -1,0 +1,14 @@
+# ADHD starts bash with this file. It reads your own files first.
+if [ "$ADHD_LOGIN" = 1 ]; then
+    # Terminals on macOS start login shells.
+    [ -r /etc/profile ] && . /etc/profile
+    for __adhd_file in ~/.bash_profile ~/.bash_login ~/.profile; do
+        [ -r "$__adhd_file" ] && . "$__adhd_file" && break
+    done
+    unset __adhd_file
+else
+    [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
+    [ -r ~/.bashrc ] && . ~/.bashrc
+fi
+unset ADHD_LOGIN
+. "$ADHD_SHELL_DIR/prompt.sh"

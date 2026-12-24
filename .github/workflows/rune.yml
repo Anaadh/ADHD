@@ -1,0 +1,32 @@
+name: Rust port
+on:
+  push:
+    paths: ["adhd-rune/**", "fonts/**", ".github/workflows/rune.yml"]
+  pull_request:
+    paths: ["adhd-rune/**", "fonts/**", ".github/workflows/rune.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: adhd-rune
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adhd-${{ matrix.os }}
+          path: |
+            adhd-rune/target/release/adhd
+            adhd-rune/target/release/adhd.exe

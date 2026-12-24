@@ -1,0 +1,5 @@
+# ADHD starts zsh with ZDOTDIR here. Each file reads yours, and .zshrc sets ZDOTDIR back.
+ZDOTDIR=${ADHD_ZDOTDIR:-$HOME}
+[[ -r $ZDOTDIR/.zshenv ]] && source $ZDOTDIR/.zshenv
+export ADHD_ZDOTDIR=$ZDOTDIR
+ZDOTDIR=$ADHD_SHELL_DIR

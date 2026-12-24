@@ -21,8 +21,8 @@ pub const BACKGROUND: Rgb = [15, 12, 32];
 /// `session.h`: the Miami Vice ANSI colours, then the standard cube and grey ramp.
 pub fn palette() -> [Rgb; 256] {
     const THEME: [u32; 16] = [
-        0x211933, 0xff6088, 0x60f6c4, 0xffc37d, 0x8aafff, 0xff70ca, 0x53e9f5, 0xddd7ef, 0x958aaf, 0xff91ab, 0x92ffd8,
-        0xffdc91, 0xb0caff, 0xffa3df, 0x93ffff, 0xfffaff,
+        0x211933, 0xff6088, 0x60f6c4, 0xffc37d, 0x8aafff, 0xff70ca, 0x53e9f5, 0xddd7ef, 0x958aaf,
+        0xff91ab, 0x92ffd8, 0xffdc91, 0xb0caff, 0xffa3df, 0x93ffff, 0xfffaff,
     ];
     let mut p = [[0u8; 3]; 256];
     for (i, c) in THEME.iter().enumerate() {
@@ -64,7 +64,9 @@ fn resolve(c: Ansi, colors: &Colors, pal: &[Rgb; 256]) -> Rgb {
                 return c;
             }
             match n {
-                NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => FOREGROUND,
+                NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => {
+                    FOREGROUND
+                }
                 NamedColor::Background => BACKGROUND,
                 NamedColor::DimForeground => mix(FOREGROUND, BACKGROUND),
                 _ if i < 16 => pal[i],
@@ -78,10 +80,13 @@ fn resolve(c: Ansi, colors: &Colors, pal: &[Rgb; 256]) -> Rgb {
     }
 }
 
-/// One cell, resolved.
-#[derive(Clone, PartialEq, Hash)]
+/// One cell, resolved. Plain characters need no allocation, so reading a screen makes none.
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Cell {
-    pub text: String,
+    /// The character, or a space for a hidden cell and the second half of a wide one.
+    pub ch: char,
+    /// Combining marks after the character.
+    pub marks: Option<Box<str>>,
     pub fg: Rgb,
     pub bg: Rgb,
     pub bold: bool,
@@ -92,7 +97,40 @@ pub struct Cell {
     pub width: u8,
 }
 
-pub fn read_cell(cell: &alacritty_terminal::term::cell::Cell, colors: &Colors, pal: &[Rgb; 256]) -> Cell {
+impl Cell {
+    /// Whether nothing is drawn but the background.
+    pub fn blank(&self) -> bool {
+        self.ch == ' ' && self.marks.is_none()
+    }
+
+    /// Whether the other cell shows the same character, whatever its colours.
+    pub fn same_text(&self, other: &Cell) -> bool {
+        self.ch == other.ch && self.marks == other.marks
+    }
+
+    fn ascii(&self) -> bool {
+        matches!(self.ch, ' '..='~') && self.marks.is_none()
+    }
+
+    pub fn push_to(&self, out: &mut String) {
+        out.push(self.ch);
+        if let Some(marks) = &self.marks {
+            out.push_str(marks);
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut text = String::new();
+        self.push_to(&mut text);
+        text
+    }
+}
+
+pub fn read_cell(
+    cell: &alacritty_terminal::term::cell::Cell,
+    colors: &Colors,
+    pal: &[Rgb; 256],
+) -> Cell {
     let mut fg = resolve(cell.fg, colors, pal);
     let mut bg = resolve(cell.bg, colors, pal);
     let f = cell.flags;
@@ -103,22 +141,28 @@ pub fn read_cell(cell: &alacritty_terminal::term::cell::Cell, colors: &Colors, p
     if f.contains(Flags::DIM) {
         fg = mix(fg, bg);
     }
-    let width = if f.contains(Flags::WIDE_CHAR_SPACER) || f.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-        0
-    } else if f.contains(Flags::WIDE_CHAR) {
-        2
+    let width =
+        if f.contains(Flags::WIDE_CHAR_SPACER) || f.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            0
+        } else if f.contains(Flags::WIDE_CHAR) {
+            2
+        } else {
+            1
+        };
+    // A tab stays in the grid as '\t' over the blank cells it skipped.
+    let shown = !f.contains(Flags::HIDDEN) && width != 0;
+    let ch = if shown && !cell.c.is_control() {
+        cell.c
     } else {
-        1
+        ' '
     };
-    let mut text = String::new();
-    if !f.contains(Flags::HIDDEN) && width != 0 {
-        text.push(cell.c);
-        if let Some(z) = cell.zerowidth() {
-            text.extend(z);
-        }
-    }
+    let marks = cell
+        .zerowidth()
+        .filter(|z| shown && !z.is_empty())
+        .map(|z| z.iter().collect());
     Cell {
-        text,
+        ch,
+        marks,
         fg,
         bg,
         bold: f.contains(Flags::BOLD),
@@ -174,26 +218,31 @@ pub fn build_row(cells: &[Cell], style: TextStyle, cell: (f32, f32), px: f32) ->
             if !on {
                 continue;
             }
-            match rules.iter_mut().rev().take(2).find(|r| r.1 == col && r.2 == y && r.3 == c.fg) {
+            match rules
+                .iter_mut()
+                .rev()
+                .take(2)
+                .find(|r| r.1 == col && r.2 == y && r.3 == c.fg)
+            {
                 Some(rule) => rule.1 += 1,
                 None => rules.push((col, col + 1, y, c.fg)),
             }
         }
         let start = line.len();
-        let ascii = c.text.len() == 1 && !c.text.starts_with(|c: char| c.is_ascii_control());
-        line.push_str(if ascii { &c.text } else { " " });
+        let ascii = c.ascii();
+        line.push(if ascii { c.ch } else { ' ' });
         if ascii {
             // One span per run of equal ink, not per cell.
             let same = col > 0 && {
                 let p = &cells[col as usize - 1];
-                p.text.len() == 1 && (p.fg, p.bold, p.italic) == (c.fg, c.bold, c.italic)
+                p.ascii() && (p.fg, p.bold, p.italic) == (c.fg, c.bold, c.italic)
             };
             match (spans.last_mut(), ink(c, start, line.len())) {
                 (Some(last), Some(_)) if same => last.end = line.len() as _,
                 (_, Some(span)) => spans.push(span),
                 _ => {}
             }
-        } else if !c.text.is_empty() {
+        } else {
             pinned.push((col, c));
         }
     }
@@ -203,15 +252,18 @@ pub fn build_row(cells: &[Cell], style: TextStyle, cell: (f32, f32), px: f32) ->
         row = row.fill(start, end, color(rgb));
     }
     if !rules.is_empty() {
-        let shape = rules.iter().fold(Shape::new(), |shape, &(start, end, y, rgb)| {
-            let (x, w) = (start as f32 * cell.0, (end - start) as f32 * cell.0);
-            shape.rect([x, y * px, w, px], color(rgb))
-        });
+        let shape = rules
+            .iter()
+            .fold(Shape::new(), |shape, &(start, end, y, rgb)| {
+                let (x, w) = (start as f32 * cell.0, (end - start) as f32 * cell.0);
+                shape.rect([x, y * px, w, px], color(rgb))
+            });
         row = row.shape(shape);
     }
     for (col, c) in pinned {
-        let spans = ink(c, 0, c.text.len()).into_iter().collect();
-        row = row.cell_rich(col, c.width.max(1) as u16, c.text.clone(), spans, style, color(c.fg));
+        let text = c.text();
+        let spans = ink(c, 0, text.len()).into_iter().collect();
+        row = row.cell_rich(col, c.width.max(1) as u16, text, spans, style, color(c.fg));
     }
     Rc::new(row)
 }
